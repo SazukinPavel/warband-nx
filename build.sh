@@ -94,6 +94,7 @@ if ! done_ shaders; then
     log "3/6 shaders: GLShadersOptimized -> DKSH"
     rm -rf "$W/progs" "$W/dkshaders"
     tools "python3 tools/dk/game_programs.py '$GAME' '$W/progs' && WN_UAM_BIN='$W/uam/build/uam' python3 tools/dk/glsl2dk.py --water-smooth '$W/progs' '$W/dkshaders'" | tee "$W/shaders.log"
+    tools "for s in vert:vsh frag:fsh; do '$W/uam/build/uam' -s \${s%:*} -o '$W/dkshaders/cursor.'\${s#*:}.dksh tools/dk/cursor/cursor.\${s%:*} || exit 1; done"      # the mouse cursor's two shaders
     grep -q ' 0 failed compiles' "$W/shaders.log" || { echo "shader compiles failed (see $W/shaders.log)" >&2; exit 1; }
     mark shaders
 fi

@@ -32,11 +32,11 @@ static void paths(void) {
 }
 
 static void read_cfg(void) {
+    pad_combo_defaults();      /* also on the first start, when there is no controls.txt yet */
     FILE *f = fopen(cfg_path, "r");
     if (!f) return;
     char l[300];
     int aa = -1, ts = -1, gfx = 0, lcombo = 1, list = 0;
-    pad_combo_defaults();
     while (fgets(l, sizeof l, f)) {
         l[strcspn(l, "\r\n")] = 0;
         if (!strncmp(l, "layout=", 7)) snprintf(layout, sizeof layout, "%.200s", l + 7);
