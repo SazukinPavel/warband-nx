@@ -1,5 +1,7 @@
 # Building Warband NX
 
+**You want to play a mod?** Do sections 1 to 4 here, then go on with **[MODS.md](MODS.md)**.
+
 This guide turns your own copy of Mount & Blade: Warband into a Switch homebrew app. Nothing from the game is downloaded from this repository: the recompiled code, shaders and data packs are all generated on your computer from your files.
 
 Time needed: about 30–45 minutes, most of it downloads. The build itself takes ~12 minutes on an 8-core PC.
@@ -10,18 +12,20 @@ Time needed: about 30–45 minutes, most of it downloads. The build itself takes
 
 | | |
 |---|---|
-| Switch | Any model running [Atmosphère](https://github.com/Atmosphere-NX/Atmosphere) custom firmware, ~2 GB free on the SD card (~1.2 GB without HD textures) |
+| Switch | Any model running [Atmosphère](https://github.com/Atmosphere-NX/Atmosphere) custom firmware, ~2 GB free on the SD card (~1.2 GB without HD textures), and 0.6 to 4 GB for each mod |
 | Game | Mount & Blade: Warband **on Steam**, **Linux** build, version **1.174** |
-| PC | Linux, or Windows 10/11 with WSL2; ~6 GB free disk space |
-| Software | [Docker](https://docs.docker.com/get-docker/), `git`, `bash`; internet access during the first build (Docker images and the uam sources) |
+| PC | Linux, or Windows 10/11 with WSL2; ~8 GB free disk space (about 3.5 GB of it for the Docker images), and more for mods |
+| Software | [Docker](https://docs.docker.com/get-docker/), `git`, `bash`; internet access during the first build (Docker images and the uam sources). `docker run hello-world` must work without `sudo` |
 
 The Windows (`mb_warband.exe`) and GOG versions will **not** work: the recompiler is built around the exact Linux 1.174 binary and checks its hash before doing anything.
 
 ## 2. Get the Linux version of the game
 
-**On Linux with Steam:** the game folder is usually `~/.steam/steam/steamapps/common/MountBlade Warband`. Make sure the folder contains `mb_warband_linux`.
+**On Linux with Steam:** the game folder is usually `~/.steam/steam/steamapps/common/MountBlade Warband`. Make sure the folder contains `mb_warband_linux`. If you see `mb_warband.exe` instead, Steam gave you the Windows version for Proton: in the game's *Properties → Compatibility* turn off the forced compatibility tool and let Steam download the game again.
 
-**On Windows or macOS:** use [SteamCMD](https://developer.valvesoftware.com/wiki/SteamCMD) to download the Linux build with your own account:
+**On Windows:** do everything in a WSL2 terminal (Ubuntu, for example) with Docker Desktop's WSL integration turned on. We have not tested this way ourselves.
+
+**On Windows or macOS** use [SteamCMD](https://developer.valvesoftware.com/wiki/SteamCMD) to download the Linux build with your own account:
 
 ```sh
 steamcmd +@sSteamCmdForcePlatformType linux +force_install_dir ./warband_linux \
@@ -55,7 +59,7 @@ The script needs only Docker: it builds a small tools image (Python, Capstone, p
 | 5 Compile | `warband_dk.nro` (deko3d, ~3.5 min: -O3, LTO and the PGO profile we recorded on a console, see below) and `warband.nro` (Mesa/OpenGL fallback, ~3 min) | ~7 min |
 | 6 SD | Lays out `out/sd/` exactly like the SD card, including the game files the port needs | seconds |
 
-Each step is skipped when its output already exists; delete `out/work/<step>.done` to redo one.
+Each step is skipped while its output is there and its sources have not changed; delete `out/work/<step>.done` to redo one.
 
 Options:
 
@@ -68,6 +72,8 @@ Options:
 | `--no-pgo` | Build without the PGO profile (only useful after you changed the code; ~7–9% slower in big battles) |
 | `--pgo-use DIR` | Use a PGO profile you recorded yourself instead of ours (see below) |
 | `--pgo-gen` | Build a profile-recording version instead (see below) |
+
+> 📖 **The game is built. Want to play mods? Prepare them now, one command each: [MODS.md](MODS.md).** They land in `out/sd/` too, so you copy everything to the card once.
 
 ## 5. Copy to the SD card
 
@@ -100,15 +106,38 @@ You can copy files with an SD card reader, or over FTP/MTP with a homebrew tool 
 2. Pick **Mount & Blade: Warband**.
 3. The launcher opens. Choose your graphics and controls, then press **+** to play.
 
+## 7. Mods
+
+> 📖 **Step by step, with an example: [MODS.md](MODS.md)**
+
+```sh
+./mod.sh "/path/to/steamapps/workshop/content/48700/875202420" Pendor
+```
+
+This puts the mod, ready for the console, into `out/sd/switch/warband/Modules/Pendor/`. Copy that folder to `/switch/warband/Modules/` on the card and choose **Module: Pendor** in the launcher (d-pad up / down on its first screen).
+
+## 8. Updating from an older version
+
+```sh
+git pull
+./build.sh /path/to/WARBAND_DIR
+```
+
+The script makes again whatever is out of date, also when `out/` is still from the first release. Then copy `out/sd/` over the files on the card. Your saves (`home/`), settings (`controls.txt`), layouts (`controls/`) and mods on the card stay as they are: `out/sd/` does not contain them.
+
 ## Troubleshooting
 
 | Symptom | Fix |
 |---|---|
 | "mb_warband_linux is not the 1.174 Linux build" during build | Only the Steam Linux 1.174 build works. Run Steam's "Verify integrity of game files". |
+| `permission denied` from Docker | Your user may not use Docker: `sudo usermod -aG docker $USER`, then log out and in again. |
+| `no space left on device` | Free some space and run the same command again; finished steps are skipped. |
 | Build stops at step 2 with a network error | uam's sources are cloned from GitHub; run `./build.sh` again (finished steps are skipped). |
 | Black screen or instant exit on start | You launched from the album. Hold R on a game instead. |
 | The game does not find its files | The game folder must be exactly `sdmc:/switch/warband/` and contain `mb_warband_linux`. |
 | Missing textures or sounds | Re-copy `dataz.pack`; the transfer may have been cut short. |
+| Something about a mod | See [MODS.md](MODS.md#when-something-goes-wrong). |
+| It is slow in some place | Make an empty folder `sdmc:/switch/warband/play`: the game then keeps a journal of each session there (FPS every second, what the game was doing). Send it with your issue, and delete the folder when you no longer need it. |
 | Crash or something odd | Send `sdmc:/switch/warband/wn_log_dk.txt` with your issue. |
 
 ---
@@ -123,6 +152,9 @@ You can copy files with an SD card reader, or over FTP/MTP with a homebrew tool 
 # 1. Lift
 python3 lifter/lift.py WARBAND_DIR/mb_warband_linux out/work      # -> out/work/gen/
 python3 tools/par/fbpar.py out/work/gen      # hooks + out/work/gen/wn_fb_body.inc (generated, never in git)
+python3 tools/par/scenetick.py out/work/gen  # data of the next entities fetched ahead
+python3 tools/par/sforward.py out/work/gen dfb900 e15690   # numbers stored one by one and read back in pairs
+python3 tools/par/skelahead.py out/work/gen  # the next bones fetched ahead
 
 # 2. Shader compiler (uam 1.1.0 + tools/uam/uam-mesa20.1.patch; build.sh does the same steps inline)
 tools/uam/build.sh out/work/uam              # -> out/work/uam/build/uam
