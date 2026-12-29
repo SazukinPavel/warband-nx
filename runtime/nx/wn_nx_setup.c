@@ -73,6 +73,8 @@ static int cursor_pct = 100;     /* the cursor in menus and on the map, apart fr
 int ctl_cursor(void) { return cursor_pct; }
 void ctl_set_cursor(int pct) { cursor_pct = pct < 25 ? 25 : pct > 300 ? 300 : pct; pad_cursor_scale = cursor_pct / 100.0f; }
 
+extern int wnx_nav_on;     /* wn_nx_uinav.c: the layout "console", after the PS4 / Xbox versions */
+
 static void read_cfg(void) {
     pad_combo_defaults();      /* also on the first start, when there is no controls.txt yet */
     FILE *f = fopen(cfg_path, "r");
@@ -127,12 +129,30 @@ static void orders(void) {
     pad_item_set(PAD_LEFT, "key_press F4, Orders: other");
 }
 
+/* the battle's buttons with the console controls (menus and the map: wn_nx_uinav.c); A is the button marked A */
+static const char console_vdf[] =
+    "\"controller_mappings\" { \"version\" \"3\" \"title\" \"Console\"\n"
+    " \"group\" { \"id\" \"0\" \"mode\" \"four_buttons\" \"inputs\" {\n"
+#define KEY_(in, bind) "  \"" in "\" { \"activators\" { \"Full_Press\" { \"bindings\" { \"binding\" \"" bind "\" } } } }\n"
+    KEY_("button_a", "key_press SPACE, Jump") KEY_("button_b", "key_press E, Kick") KEY_("button_x", "key_press F, Use / talk") KEY_("button_y", "key_press X, Weapon mode")
+    " } } \"group\" { \"id\" \"2\" \"mode\" \"dpad\" \"inputs\" {\n"
+    KEY_("dpad_north", "key_press W, Forward") KEY_("dpad_south", "key_press S, Back") KEY_("dpad_east", "key_press D, Right") KEY_("dpad_west", "key_press A, Left") KEY_("click", "key_press R, First person")
+    " } } \"group\" { \"id\" \"3\" \"mode\" \"joystick_mouse\" \"inputs\" {\n" KEY_("click", "key_press LEFT_SHIFT, Zoom")
+    " } } \"group\" { \"id\" \"4\" \"mode\" \"trigger\" \"inputs\" {\n" KEY_("edge", "mouse_button RIGHT, Defend")
+    " } } \"group\" { \"id\" \"5\" \"mode\" \"trigger\" \"inputs\" {\n" KEY_("edge", "mouse_button LEFT, Attack")
+    " } } \"group\" { \"id\" \"6\" \"mode\" \"switches\" \"inputs\" {\n"
+    KEY_("button_escape", "key_press ESCAPE, Menu") KEY_("button_menu", "key_press TAB, Leave / scores") KEY_("left_bumper", "mouse_wheel SCROLL_DOWN, Shield") KEY_("right_bumper", "mouse_wheel SCROLL_UP, Weapon")
+    " } }\n \"preset\" { \"id\" \"0\" \"name\" \"Default\" \"group_source_bindings\" {\n"
+    "  \"0\" \"button_diamond active\" \"2\" \"joystick active\" \"3\" \"right_joystick active\" \"4\" \"left_trigger active\" \"5\" \"right_trigger active\" \"6\" \"switch active\" } }\n}\n";
+
 /* the layout named by `layout` */
 static void load(void) {
     edited = 0;
     char p[600];
     int ok = 0;
-    if (!strcmp(layout, "edited")) ok = pad_load_file(vdf_path);
+    wnx_nav_on = !strcmp(layout, "console");
+    if (wnx_nav_on) ok = pad_load_text(console_vdf, "console");
+    else if (!strcmp(layout, "edited")) ok = pad_load_file(vdf_path);
     else if (strcmp(layout, "default") && strcmp(layout, "orders")) {
         snprintf(p, sizeof p, "%scontrols/%s", dir_path, layout);
         ok = pad_load_file(p);
@@ -152,7 +172,7 @@ static const char *item_name(int i) {
     static const char *const pos[PAD_ITEMS] = {"B (bottom)", "A (right)", "Y (left)", "X (top)", "D-pad up", "D-pad right",
         "D-pad down", "D-pad left", "L", "R", "ZL", "ZR", "-", "+", "Left stick click", "Right stick click", "Left stick", "Right stick"};
     static const char *const lab[4] = {"A", "B", "X", "Y"};
-    return wnx_buttons_by_label && i < 4 ? lab[i] : pos[i];
+    return (wnx_buttons_by_label || wnx_nav_on) && i < 4 ? lab[i] : pos[i];
 }
 
 /* the actions offered for a button (Steam binding text, shown name) */
@@ -200,6 +220,7 @@ static int list_layouts(char names[][128], int max) {
     int n = 0;
     snprintf(names[n++], 128, "default");
     snprintf(names[n++], 128, "orders");
+    snprintf(names[n++], 128, "console");
     FILE *f = fopen(vdf_path, "r");
     if (f) { fclose(f); snprintf(names[n++], 128, "edited"); }
     char d[300];
@@ -215,6 +236,7 @@ static int list_layouts(char names[][128], int max) {
 }
 static const char *layout_name(const char *l) {
     return !strcmp(l, "default") ? "Steam: Keyboard (WASD) and Mouse" : !strcmp(l, "orders") ? "Steam WASD + d-pad: army orders" :
+           !strcmp(l, "console") ? "Console (like PS4 / Xbox)" :
            !strcmp(l, "edited") ? "My layout (edited here)" : l;
 }
 
@@ -227,7 +249,7 @@ void ctl_init(void) {
     paths();
     read_cfg();
     load();
-    fprintf(stderr, "[wn] controls: %s, buttons by %s, mouse %d%%, %d combos\n", layout_name(layout), wnx_buttons_by_label ? "label" : "position", mouse_pct, pad_combo_count());
+    fprintf(stderr, "[wn] controls: %s, buttons by %s, mouse %d%%, %d combos\n", layout_name(layout), wnx_buttons_by_label || wnx_nav_on ? "label" : "position", mouse_pct, pad_combo_count());
 }
 int ctl_layouts(char names[][128], int max) { return list_layouts(names, max); }
 const char *ctl_layout(void) { return layout; }

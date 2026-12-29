@@ -8,6 +8,9 @@ Warband NX's own code is released under the MIT License (see [LICENSE](LICENSE))
 |---|---|---|
 | [stb_vorbis](https://github.com/nothings/stb) 1.22 | `runtime/third_party/stb_vorbis.c` | MIT or public domain (Unlicense), at your choice |
 | [stb_truetype](https://github.com/nothings/stb) | `runtime/third_party/stb_truetype.h` | MIT or public domain (Unlicense), at your choice |
+| [dr_flac, dr_mp3](https://github.com/mackron/dr_libs) | `runtime/third_party/dr_flac.h`, `dr_mp3.h` | public domain (Unlicense) or MIT No Attribution, at your choice |
+| Reading the game's menus, the map's camera, the inventory and the orders, by [nclalperen](https://github.com/nclalperen/warband-nx) | parts of `runtime/nx/wn_nx_uinav.c`; the log thread's priority in `runtime/nx/wn_nx_main.c` | MIT, the text in [LICENSE](LICENSE) |
+| Fixes by [Habluer](https://github.com/Habluer) (pull request #1) | parts of `build.sh`, `runtime/nx/wn_nx_iotime.c`, `runtime/nx/wn_nx_setup.c` | MIT, the text in [LICENSE](LICENSE) |
 | [zstd](https://github.com/facebook/zstd) header | `tools/pack/stub/zstd.h` | BSD-3-Clause or GPLv2, at your choice |
 | Patch to [uam](https://github.com/devkitPro/uam) porting it onto the [Mesa](https://www.mesa3d.org/) 20.1 nouveau code generator | `tools/uam/uam-mesa20.1.patch` | uam: zlib; Mesa code: MIT |
 

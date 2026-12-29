@@ -276,9 +276,15 @@ static const char *const badge_of[PAD_ITEMS] = {"B", "A", "Y", "X", "", "", "", 
 static const char *const item_desc[PAD_ITEMS] = {"Bottom button", "Right button", "Left button", "Top button", "D-pad up",
     "D-pad right", "D-pad down", "D-pad left", "L", "R", "ZL", "ZR", "Minus", "Plus", "Left stick press", "Right stick press",
     "Left stick", "Right stick"};
+extern int wnx_nav_on;      /* the console layout: always by label (wn_nx_input.c) */
+static int by_label(void) { return wnx_buttons_by_label || wnx_nav_on; }
 static const char *face_badge(int i) {
     static const char *const lab[4] = {"A", "B", "X", "Y"};
-    return wnx_buttons_by_label && i < 4 ? lab[i] : badge_of[i];
+    return by_label() && i < 4 ? lab[i] : badge_of[i];
+}
+static const char *item_text(int i) {      /* where that button is on a Switch */
+    static const char *const lab[4] = {"Right button", "Bottom button", "Top button", "Left button"};
+    return by_label() && i < 4 ? lab[i] : item_desc[i];
 }
 
 /* a Switch Pro controller, centred on cx,cy, s = scale (1: 300 px wide); hl = the PAD_* item to light up, or -1 */
@@ -350,7 +356,7 @@ static const char *item_act_name(int i, void *ctx) { return ctl_act_name(*(int *
 /* the list of actions for one button; returns when chosen or cancelled */
 static void pick_action(int item) {
     char t[96];
-    snprintf(t, sizeof t, "%s does", item_desc[item]);
+    snprintf(t, sizeof t, "%s does", item_text(item));
     int i = pick_list(t, ctl_nacts(item), item_act_name, &item, ctl_act_current(item));
     if (i >= 0) ctl_set_act(item, i);
 }
@@ -373,7 +379,7 @@ static const char *pb_badge(int pb) {
     if (it >= PAD_UP && it <= PAD_LEFT) return dp[it - PAD_UP];
     return it >= 0 ? face_badge(it) : "?";
 }
-static const char *pb_desc(int pb) { return pb == PB_CLICK ? "Any click (ZR, touch)" : pb_item(pb) >= 0 ? item_desc[pb_item(pb)] : "?"; }
+static const char *pb_desc(int pb) { return pb == PB_CLICK ? "Any click (ZR, touch)" : pb_item(pb) >= 0 ? item_text(pb_item(pb)) : "?"; }
 static int cb_step(int pb, int d, int other, int click_ok) {     /* the next button in combo_btns, not `other` */
     int i = 0;
     for (int k = 0; k < NCB; k++) if (combo_btns[k] == pb) i = k;
@@ -486,7 +492,7 @@ static int controls(void) {
                 const char *lbl = i == 0 ? "Layout" : i == 1 ? "Face buttons" : i == 2 ? "Camera speed" : "Cursor speed (menus, map)";
                 const char *val;
                 if (i == 0) val = ctl_layout_name(ctl_layout());
-                else if (i == 1) val = wnx_buttons_by_label ? "By label (A is A)" : "By position (as on Steam)";
+                else if (i == 1) val = by_label() ? "By label (A is A)" : "By position (as on Steam)";
                 else { snprintf(buf, sizeof buf, "%d%%", i == 2 ? ctl_mouse() : ctl_cursor()); val = buf; }
                 text(x0 + 20, y + 29, lbl, 24, C_TEXT);
                 uint32_t vc = i == sel ? C_ACCENT : C_DIM;
@@ -504,8 +510,8 @@ static int controls(void) {
                     int bw = text_w(b, 20) + 20 > 30 ? text_w(b, 20) + 20 : 30;
                     badge(x0 + 34 - bw / 2, y + 21, b, it < 4 ? C_TEXT : C_LINE, it < 4 ? C_BG0 : C_TEXT);
                 }
-                text(x0 + 84, y + 29, item_desc[it], 22, C_DIM);
-                text_r(x0 + w - 20, y + 29, ctl_item_action(it, buf, sizeof buf), 22, C_TEXT);
+                text(x0 + 84, y + 29, item_text(it), 22, C_DIM);
+                text_r(x0 + w - 20, y + 29, wnx_nav_on && it >= PAD_UP && it <= PAD_LEFT ? "Orders (in battle)" : ctl_item_action(it, buf, sizeof buf), 22, C_TEXT);
             } else if (i < R_COMBOS + nc) {
                 int mod, btn, when;
                 const char *act;
@@ -532,7 +538,7 @@ static int controls(void) {
         else if (sel == 1) { help[0] = "By position: the bottom"; help[1] = "button is Xbox A (Steam)."; help[2] = "By label: A is A."; }
         else if (sel == 2) { help[0] = "How fast the stick turns"; help[1] = "the camera in battle."; }
         else if (sel == 3) { help[0] = "How fast the stick moves"; help[1] = "the cursor in menus and on"; help[2] = "the map. A light push is"; help[3] = "always slow."; }
-        else if (sel < R_COMBOS) { help[0] = item_desc[sel - R_ITEMS]; help[1] = "Press A to choose what"; help[2] = "it does."; }
+        else if (sel < R_COMBOS) { help[0] = item_text(sel - R_ITEMS); help[1] = "Press A to choose what"; help[2] = "it does."; }
         else if (sel < R_COMBOS + nc) { help[0] = "Hold the first button,"; help[1] = "press the second."; help[2] = "A: change or delete it."; }
         else { help[0] = "A new combo: choose the"; help[1] = "buttons and what it does."; }
         int hy = y0 + 270;
@@ -557,7 +563,7 @@ static int controls(void) {
                 int cur = 0;
                 for (int i = 0; i < nl; i++) if (!strcmp(names[i], ctl_layout())) cur = i;
                 ctl_set_layout(names[(cur + d + nl) % nl]);
-            } else if (sel == 1) wnx_buttons_by_label = !wnx_buttons_by_label;
+            } else if (sel == 1) { if (!wnx_nav_on) wnx_buttons_by_label = !wnx_buttons_by_label; }
             else if (sel == 3) ctl_set_cursor(ctl_cursor() + 25 * d > 300 ? 25 : ctl_cursor() + 25 * d < 25 ? 300 : ctl_cursor() + 25 * d);
             else ctl_set_mouse(ctl_mouse() + 25 * d > 400 ? 25 : ctl_mouse() + 25 * d < 25 ? 400 : ctl_mouse() + 25 * d);
         } else if (k == K_A && sel < R_COMBOS) pick_action(sel - R_ITEMS);

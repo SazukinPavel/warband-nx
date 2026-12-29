@@ -463,19 +463,21 @@ typedef struct { float x, y, held; int on; } cursor_st;
 static void cursor_step(cursor_st *c, float x, float y, float dt, float *dx, float *dy) {
     float m = sqrtf(x * x + y * y);
     *dx = *dy = 0;
-    if (m < (c->on ? 0.13f : 0.19f)) { memset(c, 0, sizeof *c); return; }
+    if (m < (c->on ? 0.18f : 0.22f)) { memset(c, 0, sizeof *c); return; }
     float a = 1.0f - expf(-dt / 0.035f);
     if (!c->on) { c->on = 1; c->x = x; c->y = y; }
     c->x += (x - c->x) * a; c->y += (y - c->y) * a;
     m = sqrtf(c->x * c->x + c->y * c->y);
     if (m < 0.001f) return;
-    float t = (m - 0.13f) / 0.85f;
+    float t = (m - 0.16f) / 0.82f;
     t = t < 0 ? 0 : t > 1 ? 1 : t;
     c->held = t > 0.7f ? c->held + dt : 0;
     float f = 0.15f * t + 0.85f * powf(t, 1.9f), cap = 0.6f + (c->held > 0.35f ? 0.4f : c->held / 0.35f * 0.4f);
     float v = (f < cap ? f : cap) * 800.0f * (pad_screen_h / 720.0f) * pad_cursor_scale;
     *dx = c->x / m * v * dt; *dy = c->y / m * v * dt;
 }
+
+int pad_cursor_move(float x, float y, float dt, float *dx, float *dy) { static cursor_st c; cursor_step(&c, x, y, dt, dx, dy); return c.on; }
 
 void pad_frame(const pad_io *out, const pad_state *ps, int menu, float dt, uint32_t now) {
     io = out;
@@ -559,7 +561,9 @@ void pad_frame(const pad_io *out, const pad_state *ps, int menu, float dt, uint3
                 static cursor_st cs[2];
                 float dx, dy;
                 cursor_step(&cs[s == SRC_RSTICK], x, y, dt, &dx, &dy);
-                mx_acc += dx * g->sens / 100.0f; my_acc += dy * g->sens / 100.0f;
+                extern void wnx_ui_cursor(float dx, float dy, float x, float y, float dt) __attribute__((weak));     /* wn_nx_uinav.c */
+                if (wnx_ui_cursor) { if (dx || dy) wnx_ui_cursor(dx * g->sens / 100.0f, dy * g->sens / 100.0f, x, y, dt); }
+                else { mx_acc += dx * g->sens / 100.0f; my_acc += dy * g->sens / 100.0f; }
             } else if (mode == M_MOUSE || mode == M_CAMERA) {
                 float k = 1000.0f * g->sens / 100.0f * pad_mouse_scale;     /* px/s at full deflection, sensitivity 100 */
                 mx_acc += curve(x, g) * k * dt;
