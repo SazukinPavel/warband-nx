@@ -14,3 +14,4 @@ int fc_read(int fd, void *buf, size_t n, ssize_t *res);
 int fc_lseek(int fd, off_t off, int whence, off_t *res);
 void fc_closed(int fd);
 void fc_stats(unsigned long *hits, unsigned long *misses, size_t *bytes);
+size_t fc_drop(void);     /* memory has run out: every file not open goes, the cache stays small from now on; bytes given back */

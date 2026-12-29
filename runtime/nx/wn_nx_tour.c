@@ -17,10 +17,19 @@
  *   seg <label>               a measured segment starts (the previous one ends); endseg ends it
  *   load <label> [timeout_s]  wait for a loading: it starts with a slow frame (>= 100 ms) or the next one, and
  *                             ends after 30 smooth frames (< 40 ms) in a row; its time is reported
+ *   taprel <x> <y> [s]        click there every 5 s until a scene has captured the mouse
  *   rel <0|1> [timeout_s]     wait until the game has released / captured the mouse (a scene ended / started)
  *   shot <label>              a marker in the log (the host harness takes a screenshot there)
  *   say <text>                into the result
  *   par <0|1>, a2 <0|1>       parallel skeletons / object renders on or off (wn_par_*.c)
+ *   loadsave                  load the first save from the main menu, checked and tried again
+ *   place <0|1|2>             in a battle: 1 keeps the player in the thickest of the fight, 2 beside it, 0 lets go
+ *   opt <name> <0|1>          an improvement (stream, deep, ps) off or on
+ *   nav <0|1>                 the menus with the buttons (wn_nx_uinav.c), for this run only
+ *   joy <button> [ms]         a controller button (a b x y l r zl zr plus minus left up right down) held ms (150)
+ *   stick <l|r> <x> <y> [ms]  a stick pushed (-100..100, y down) for ms (500), then let go
+ *   navstate <label>          the screen, the selection and the map's camera, into the result
+ *                             (relaunch: the exit ends the homebrew loader too, so under title takeover the player starts it again by hand)
  *   end                       finish: result, exit */
 #include <SDL2/SDL.h>
 #include <stdarg.h>
@@ -43,12 +52,14 @@ void wnx_input_wheel(int y);
 void wnx_input_key(int sc, int down);
 void wnx_input_text(const char *t);
 int wnx_input_relative(void);
+void wnx_input_stick(int a, int v, int on);
 void wnx_win_size(int *w, int *h);
 void wnx_console_state(char *out, size_t n);     /* wn_nx_diag.c */
 void dkgl_gpu_total(double *ms, unsigned *frames) __attribute__((weak));     /* deko3d build */
 void dkgl_pass_report(char *out, size_t n, int reset) __attribute__((weak));
 unsigned dkgl_tex_total(void) __attribute__((weak));
 void dkgl_capture(const char *path) __attribute__((weak));
+int dkgl_capture_busy(void) __attribute__((weak));
 void dkgl_debug_variant(int v) __attribute__((weak));     /* debug variants of shaders (dkshaders/var) */
 int dkgl_debug_nvar(void) __attribute__((weak));
 void dkgl_water_dump(const char *dir) __attribute__((weak));
@@ -99,7 +110,7 @@ static int load_script(void) {
     FILE *f = fopen(p, "r");
     if (!f) return 0;
     snprintf(cfg_path, sizeof cfg_path, "%s", p);
-    char l[512];
+    char l[4000];
     while (fgets(l, sizeof l, f) && nlines < 512) {
         char *h = strchr(l, '#');
         if (h) *h = 0;
@@ -317,6 +328,34 @@ static void pack_line(void) {
     last[0] = wnx_pack_stats.card_reads; last[1] = wnx_pack_stats.card_bytes; last[2] = wnx_pack_stats.reads; last[3] = wnx_pack_stats.from_window;
 }
 
+/* where the player stands in a battle, kept up every 2 s (the soldiers move on, and a player left behind measured an empty
+ * field): 1 = in the thickest of the fight, 2 = 70 m beside it, looking at it. Unhurt meanwhile. */
+static int place, quiet, step(const char *l, double t);
+static void place_tick(double t) {
+    static double last;
+    extern int wn_battle_spot(int *player, int *mount, int *who, int *in_it) __attribute__((weak));     /* wn_nx_playlog.c */
+    int p, h, who, in_it; char c[300];
+    if (!place || t - last < 2000 || !&wn_battle_spot) return;
+    last = t;
+    if (!wn_battle_spot(&p, &h, &who, &in_it)) return;
+    double keep = t_cmd;
+    int mv = h >= 0 ? h : p;
+    snprintf(c, sizeof c, "ops 1721 3 %d 100 0 1721 3 %d 100 0", p, mv);
+    quiet = 1;
+    t_cmd = 0; step(c, t);
+    if (who >= 0 && (place == 2 || !in_it)) {
+        extern int wn_battle_side(float *px, float *py, float *deg) __attribute__((weak));
+        float sx, sy, sd;
+        if (place == 2) {
+            if (!wn_battle_side(&sx, &sy, &sd)) { t_cmd = keep; quiet = 0; return; }
+            snprintf(c, sizeof c, "ops 2124 1 100 701 1 1 729 2 1 %d 730 2 1 %d 791 1 1 725 2 1 %d 1711 2 %d 1", (int)(sx * 100), (int)(sy * 100), (int)sd, mv);
+        }
+        else snprintf(c, sizeof c, "ops 1710 2 1 %d 720 2 1 150 1711 2 %d 1", who, mv);
+        t_cmd = 0; step(c, t);
+    }
+    quiet = 0; t_cmd = keep;
+}
+
 /* one step of the script; returns 1 when the command is finished */
 static int step(const char *l, double t) {
     char c[32] = "", a[256] = "";
@@ -369,6 +408,37 @@ static int step(const char *l, double t) {
         if (el >= hold) { wnx_input_key(k, 0); return 1; }
         return 0;
     }
+    if (!strcmp(c, "nav")) { extern int wnx_nav_on; wnx_nav_on = atoi(rest) != 0; put("menus with the buttons: %s", wnx_nav_on ? "on" : "off"); return 1; }
+    if (!strcmp(c, "joy")) {      /* as the controller sends it (wn_nx_input.c translate) */
+        static const char *const nm[] = {"a", "b", "x", "y", "ls", "rs", "l", "r", "zl", "zr", "plus", "minus", "left", "up", "right", "down"};
+        double hold = 150;
+        sscanf(rest, "%255s %lf", a, &hold);
+        int b = -1;
+        for (int i = 0; i < 16; i++) if (!strcmp(nm[i], a)) b = i;
+        if (b < 0) { put("joy: unknown button %s", a); return 1; }
+        if (first || el >= hold) {
+            SDL_Event e;
+            memset(&e, 0, sizeof e);
+            e.type = first ? SDL_JOYBUTTONDOWN : SDL_JOYBUTTONUP;
+            e.jbutton.button = (uint8_t)b;
+            SDL_PushEvent(&e);
+        }
+        return !first && el >= hold;
+    }
+    if (!strcmp(c, "stick")) {
+        double hold = 500;
+        sscanf(rest, "%255s %d %d %lf", a, &x, &y, &hold);
+        if (first || el >= hold)
+            for (int i = 0; i < 2; i++) wnx_input_stick((a[0] == 'r' ? 2 : 0) + i, (i ? y : x) * 327, first);
+        return !first && el >= hold;
+    }
+    if (!strcmp(c, "navstate")) {
+        extern void wnx_uinav_state(char *out, size_t n) __attribute__((weak));
+        char s[300] = "not in this build";
+        if (wnx_uinav_state) wnx_uinav_state(s, sizeof s);
+        put("navstate %s: %s", rest, s);
+        return 1;
+    }
     if (!strcmp(c, "down") || !strcmp(c, "up")) { sscanf(rest, "%255s", a); wnx_input_key(sc(a), c[0] == 'd'); return 1; }
     if (!strcmp(c, "text")) {      /* one character per frame (the game takes one per frame) */
         static size_t at;
@@ -412,16 +482,17 @@ static int step(const char *l, double t) {
     if (!strcmp(c, "endseg")) { seg_end(); return 1; }
     if (!strcmp(c, "say")) { put("%s", rest); return 1; }
     if (!strcmp(c, "shot") || !strcmp(c, "cap")) {     /* host: the harness takes it; cap on the console: a PAM file */
-        fprintf(stderr, "[wn] tour shot %s\n", rest);
-        fflush(stderr);
+        if (first) { fprintf(stderr, "[wn] tour shot %s\n", rest); fflush(stderr); }
 #ifdef __SWITCH__
         static int ncap;
         if (c[0] == 'c' && dkgl_capture) {
+            if (!first) return !dkgl_capture_busy() || el > 20000;      /* the script goes on when the file is written (the last one was lost at the exit) */
             char p[300];
             mkdir(WN_NX_GAMEDIR "tourshots", 0777);
             snprintf(p, sizeof p, WN_NX_GAMEDIR "tourshots/%02d_%s.pam", ++ncap, rest);
             for (char *q = p + strlen(WN_NX_GAMEDIR "tourshots/"); *q; q++) if (*q == ' ' || *q == '/') *q = '_';
             dkgl_capture(p);
+            return 0;
         }
 #endif
         return 1;
@@ -467,6 +538,14 @@ static int step(const char *l, double t) {
         if (&wn_par_fb_enabled) { wn_par_fb_enabled = atoi(rest); put("fill_buffers on several cores: %s", wn_par_fb_enabled ? "on" : "off"); }
         return 1;
     }
+    if (!strcmp(c, "place")) { place = atoi(rest); put("player %s", place == 1 ? "kept in the thick of the fight" : place == 2 ? "kept 70 m beside the fight" : "left alone"); return 1; }
+    if (!strcmp(c, "opt")) {      /* opt <name> <0|1>: one improvement off or on, for the comparison in one run */
+        extern int wn_par_stream __attribute__((weak)), wn_ent_deep __attribute__((weak)), wn_ps_native __attribute__((weak)), dkgl_ms_comp __attribute__((weak));
+        int v = 0; sscanf(rest, "%255s %d", a, &v);
+        int *o = !strcmp(a, "stream") ? &wn_par_stream : !strcmp(a, "deep") ? &wn_ent_deep : !strcmp(a, "ps") ? &wn_ps_native : !strcmp(a, "mscomp") ? &dkgl_ms_comp : NULL;
+        if (o) { *o = v; put("opt %s %d", a, v); } else put("opt %s: not in this build", a);
+        return 1;
+    }
     if (!strcmp(c, "a2")) { wn_par_render_enabled = atoi(rest); return 1; }
     if (!strcmp(c, "rel")) {
         int want = 0; double to = 180;
@@ -475,12 +554,23 @@ static int step(const char *l, double t) {
         if (el > to * 1000) { put("rel %d: timeout after %.0f s", want, to); return 1; }
         return 0;
     }
+    if (!strcmp(c, "taprel")) {      /* taprel <x> <y> [timeout_s]: a click every 5 s until a scene has the mouse (a message
+                                      * of the game that comes only sometimes before a battle) */
+        int x = 0, y = 0; double to = 60; static double t_tap;
+        sscanf(rest, "%d %d %lf", &x, &y, &to);
+        if (first) t_tap = 0;
+        if (wnx_input_relative()) return 1;
+        if (el > to * 1000) { put("taprel: no scene after %.0f s", to); return 1; }
+        if (el - t_tap >= 5000) { t_tap = el; wnx_input_tap(x, y); }
+        return 0;
+    }
     if (!strcmp(c, "load")) {
         double to = 120;
         sscanf(rest, "%255s %lf", a, &to);
-        static double t_slow;
-        if (first) { smooth = 0; load_started = 0; t_slow = 0; }
+        static double t_slow, t_long;     /* t_long: the last very long frame */
+        if (first) { smooth = 0; load_started = 0; t_slow = 0; t_long = 0; }
         double ft = t - last_frame;
+        if (ft >= 1200) t_long = el;
         if (!load_started && ft >= 100) { load_started = 1; t_slow = el; }
         if (!load_started && el > 3000) { load_started = 1; put("load %s: no slow frame in 3 s", a); }
         smooth = ft < 40 ? smooth + 1 : 0;
@@ -497,6 +587,10 @@ static int step(const char *l, double t) {
                     wn_mopp_mem ? wn_mopp_mem() / 1048576.0 : 0.0, wn_bmm_mem ? wn_bmm_mem() / 1048576.0 : 0.0);
             }
 #endif
+            return 1;
+        }
+        if (load_started && el - t_long > 12000) {     /* a big battle is never smooth: over when no frame took long for 12 s */
+            put("load %s: %.2f s (then no frame over 1.2 s for 12 s, but not smooth)", a, t_long / 1000);
             return 1;
         }
         if (el > to * 1000) { put("load %s: timeout after %.0f s", a, to); return 1; }
@@ -548,8 +642,36 @@ static int step(const char *l, double t) {
         put("hd %d for the next launch%s", atoi(rest), ctl_hd_available() ? "" : " (no TexturesHD on the card)");
         return 1;
     }
+    if (!strcmp(c, "loadsave")) {      /* the main menu's Load Game, the first save, Load; again when nothing was loaded (a click
+                                        * during a picture's 4 s frame is lost: 12-28); after 3 times on to the script's "chain" or "end" */
+        extern int wn_game_loaded(void) __attribute__((weak));
+        static int st, tries, my, rx; static double at;      /* loadsave [y of Load Game] [x of the save]: 328 230 */
+        if (first) { st = 0; tries = 0; at = el; my = 328; rx = 230; sscanf(rest, "%d %d", &my, &rx); }
+        int w, h; wnx_win_size(&w, &h);
+        #define TAP(x, y) wnx_input_tap((x) * w / 1280, (y) * h / 720)
+        #define NEXT(ms) (el - at >= (ms) ? (at = el, st++, 1) : 0)
+        if (st > 0 && &wn_game_loaded && wn_game_loaded()) { put("loadsave: loading after %d tr%s", tries, tries == 1 ? "y" : "ies"); return 1; }
+        if (st == 0 && NEXT(1500)) { tries++; TAP(186, my); }
+        else if (st == 1 && NEXT(4000)) TAP(rx, 130);
+        else if (st == 2 && NEXT(1500)) TAP(993, 668);
+        else if (st == 3 && NEXT(15000)) {      /* Cancel, if the list of saves is open */
+            put("loadsave: nothing loaded, try %d", tries);
+            TAP(741, 668);
+            if (tries < 3) st = 0;
+            else {
+                while (pc + 1 < nlines && strncmp(lines[pc + 1], "chain", 5) && strcmp(lines[pc + 1], "end")) pc++;
+                put("loadsave: given up, on to: %s", pc + 1 < nlines ? lines[pc + 1] : "the end");
+                return 1;
+            }
+        }
+        #undef TAP
+        #undef NEXT
+        return 0;
+    }
     if (!strcmp(c, "ops")) {     /* ops <opcode> <n> <param>... [<opcode> <n> ...]: the game's own operations, run as a
                                     * Statement_block (0x1055840) from here (e.g. 1911 1 <mt> 1910 1 <scene> 2048 0: enter a scene) */
+        extern int wn_game_loaded(void) __attribute__((weak));
+        if (!quiet && &wn_game_loaded && !wn_game_loaded()) { put("ops: no campaign loaded, left out"); return 1; }      /* they read the campaign: a crash */
         typedef struct { long long code; int n, pad; long long p[16]; int tail, pad2; } op_t;      /* 0x98 bytes, as Statement_block::read makes them */
         _Static_assert(sizeof(op_t) == 0x98, "Operation is 0x98 bytes");
         static op_t ops[32];
@@ -572,7 +694,23 @@ static int step(const char *l, double t) {
         extern r4_t f_1055840(uint64_t rdi, uint64_t rsi, uint64_t rsp);
         f_102a670((uint64_t)(uintptr_t)&blk, rsp);          /* Statement_block::parse */
         f_1055840((uint64_t)(uintptr_t)&blk, 0, rsp);       /* Statement_block::run */
-        put("ops: %d operations run", nops);
+        if (!quiet) put("ops: %d operations run", nops);
+        return 1;
+    }
+    if (!strcmp(c, "reg")) {      /* reg <n>: a register of the game's scripts, into the result */
+        extern int64_t wn_script_reg(int) __attribute__((weak));     /* runtime/wn_native_ops.c */
+        int n = atoi(rest);
+        put("reg%d = %lld", n, wn_script_reg && n >= 0 && n < 128 ? (long long)wn_script_reg(n) : -1ll);
+        return 1;
+    }
+    if (!strcmp(c, "mem")) {      /* mem <label>: the memory in use (does it grow over a long play?) */
+#ifdef __SWITCH__
+        extern int64_t wnx_heap_live, wnx_heap_peak;
+        put("mem %s: in use %lld MB, peak %lld MB", rest, (long long)(wnx_heap_live >> 20), (long long)(wnx_heap_peak >> 20));
+#else
+        struct mallinfo2 mi = mallinfo2();
+        put("mem %s: in use %zu KB", rest, (mi.uordblks + mi.hblkhd) >> 10);
+#endif
         return 1;
     }
     if (!strcmp(c, "end")) { finish(); return 1; }
@@ -612,7 +750,28 @@ int wnx_tour_frame(void) {
         if (m > seg.mem_peak) seg.mem_peak = m;
         if (m > mem_peak_all) mem_peak_all = m;
     }
+    place_tick(t);
     while (pc < nlines) {
+        if (!strcmp(lines[pc], "live")) {      /* host: commands from the file $WN_LIVE as they are written into it, until "endlive" */
+            static FILE *lf; static char ll[4000]; static int have;
+            const char *fn = getenv("WN_LIVE");
+            if (!have) {
+                if (!lf && fn) lf = fopen(fn, "r");
+                if (!lf) break;
+                clearerr(lf);
+                long at = ftell(lf);
+                if (!fgets(ll, sizeof ll, lf)) break;
+                if (!strchr(ll, '\n')) { fseek(lf, at, SEEK_SET); break; }      /* not written whole yet */
+                ll[strcspn(ll, "\r\n")] = 0;
+                if (!ll[0] || ll[0] == '#') continue;
+                have = 1; t_cmd = 0;
+            }
+            if (!strcmp(ll, "endlive")) { have = 0; t_cmd = 0; pc++; continue; }
+            if (!step(ll, t)) break;
+            put("live done: %s", ll);
+            have = 0; t_cmd = 0;
+            continue;
+        }
         if (!step(lines[pc], t)) break;
         pc++;
         t_cmd = 0;

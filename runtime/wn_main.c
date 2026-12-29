@@ -198,6 +198,7 @@ int wn_runtime_start(int argc, char **argv, const char *elf, size_t stack) {
     extern void wnx_prof_set_logic(int) __attribute__((weak));
     if (wnx_prof_thread) wnx_prof_set_logic(wnx_prof_thread("logic"));
     load_image(elf);
+    { extern void wn_fixes_init(void) __attribute__((weak)); if (wn_fixes_init) wn_fixes_init(); }     /* wn_native_fixes.c */
 #ifdef WN_DIFF
     wn_diff_init(elf);
 #endif
@@ -264,7 +265,7 @@ static void on_dump(int sig) {
  * the interrupted pc (as exe offset) and the thread id are appended to the file; tools/prof/samples.py names them */
 #include <sys/time.h>
 #include <sys/syscall.h>
-static int sample_fd = -1, sample_frames;
+static int sample_fd = -1, sample_frames, sample_bt;
 static uint64_t sample_base;
 volatile int wn_sample_gate = 1;     /* WN_SAMPLE_BENCH: 0 outside the benchmark's measured seconds (wn_nx_bench.c) */
 static void on_sample(int sig, siginfo_t *si, void *ctx) {
@@ -272,6 +273,14 @@ static void on_sample(int sig, siginfo_t *si, void *ctx) {
     if (!wn_sample_gate) return;
     ucontext_t *uc = ctx;
     uint64_t r[3] = {(uint64_t)uc->uc_mcontext.gregs[REG_RIP] - sample_base, (uint64_t)syscall(SYS_gettid), 0};
+    if (sample_bt) {      /* WN_SAMPLE_BT: the main thread's call stacks: records of 32 words, pc then return addresses, 0 */
+        if ((pid_t)syscall(SYS_gettid) != getpid()) return;
+        void *b[40]; uint64_t o[32] = {(uint64_t)uc->uc_mcontext.gregs[REG_RIP] - sample_base};
+        int n = backtrace(b, 40), k = 1;
+        for (int i = 3; i < n && k < 32; i++) o[k++] = (uint64_t)(uintptr_t)b[i] - sample_base;
+        if (write(sample_fd, o, sizeof o) < 0) {}
+        return;
+    }
     if (sample_frames) {      /* WN_SAMPLE_FRAMES: the frame number too (24-byte records): long frames apart */
         extern uint64_t wn_sample_frame __attribute__((weak));
         r[2] = &wn_sample_frame ? wn_sample_frame : 0;
@@ -296,6 +305,8 @@ static void sampler_start(void) {
     if (sample_fd < 0) return;
     if (getenv("WN_SAMPLE_BENCH")) wn_sample_gate = 0;
     sample_frames = getenv("WN_SAMPLE_FRAMES") != NULL;
+    sample_bt = getenv("WN_SAMPLE_BT") != NULL;
+    if (sample_bt) { void *b[4]; backtrace(b, 4); }      /* loads the unwinder now, not in the handler */
     Dl_info di; dladdr((void *)&main, &di);
     sample_base = (uint64_t)(uintptr_t)di.dli_fbase;
     atexit(sample_maps);      /* <file>.maps: the libraries' places, for the samples outside the exe (tools/prof) */

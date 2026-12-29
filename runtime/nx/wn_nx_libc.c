@@ -116,27 +116,30 @@ static dlist *dc_get(const char *p0) {
 /* a file that is surely not there: its folder's listing is in memory and has no such name (the card's FAT is
  * case-insensitive, so neither is the comparison). The game looks for every texture first in the module's folder,
  * then in the common one: ~750 of the opens of a battle load failed, each a trip to the card. */
-int wnx_dc_missing(const char *path) {
+/* what the folder's listing says about a file: 1 it is there, 0 it is not, -1 not known (no listing) */
+static int dc_look(const char *path) {
     const char *sl = strrchr(path, '/');
-    if (!sl || sl == path || !sl[1]) return 0;
+    if (!sl || sl == path || !sl[1]) return -1;
     char dir[512];
     size_t n = (size_t)(sl - path);
-    if (n >= sizeof dir) return 0;
+    if (n >= sizeof dir) return -1;
     memcpy(dir, path, n);
     dir[n] = 0;
     const char *name = sl + 1;
     pthread_mutex_lock(&dc_mu);
     dlist *e = dc_get(dir);     /* cached, or listed now: one listing instead of an open per file looked for */
-    int missing = 0;
+    int there = -1;
     if (e) {
-        missing = 1;
+        there = 0;
         const char *q = e->names;
-        for (int i = 0; i < e->n; i++, q += strlen(q) + 1) if (!strcasecmp(q, name)) { missing = 0; break; }
-        if (missing) dc_missing++;
+        for (int i = 0; i < e->n; i++, q += strlen(q) + 1) if (!strcasecmp(q, name)) { there = 1; break; }
+        if (!there) dc_missing++;
     }
     pthread_mutex_unlock(&dc_mu);
-    return missing;
+    return there;
 }
+int wnx_dc_missing(const char *path) { return dc_look(path) == 0; }
+int wnx_dc_there(const char *path) { return dc_look(path); }
 unsigned long wnx_dc_missing_count(void) { return dc_missing; }
 
 /* a file or folder p is made, changed or removed: forget the listings of its folder, of p itself and of anything
@@ -196,7 +199,11 @@ void *wnx_fopen(const char *p, const char *m) {
     if (f && w) setvbuf(f, NULL, _IOFBF, 256 << 10);
     if (f && w) {     /* the game's log: wnx_fflush below */
         size_t l = strlen(p);
-        if (l >= 11 && !strcasecmp(p + l - 11, "rgl_log.txt")) rgl_log_fp = f;
+        if (l >= 11 && !strcasecmp(p + l - 11, "rgl_log.txt")) { rgl_log_fp = f;
+#ifndef __SWITCH__
+            setvbuf(f, NULL, _IOLBF, 0);      /* the test harness waits for its lines */
+#endif
+        }
     }
     return f;
 }
@@ -353,9 +360,34 @@ int wnx_pthread_mutexattr_destroy(int *a) { (void)a; return 0; }
 int wnx_pthread_mutexattr_settype(int *a, int t) { *a = t; return 0; }
 int wnx_pthread_mutex_init(void *m, const int *a) { memset(m, 0, 40); hm(m, a ? *a : 0); return 0; }
 int wnx_pthread_mutex_destroy(void *m) { if (*(uint32_t *)m == MAGIC_M) pthread_mutex_destroy(hm(m, 0)); memset(m, 0, 40); return 0; }
-int wnx_pthread_mutex_lock(void *m) { return pthread_mutex_lock(hm(m, -1)); }
+/* The game's render lock (0x20fd480, recursive; set by runtime/wn_native_fixes.c, the reasons are there): a thread
+ * that gives it back without holding it does not get the next enter either. */
+void *wnx_owned_mutex;
+int wnx_owned_fix = 1;      /* 0: as the original (tests) */
+static __thread int owned_depth, owned_skip;
+int wnx_owned_by_me(void) { return owned_depth > 0; }
+int wnx_pthread_mutex_lock(void *m) {
+    if (__builtin_expect(m == wnx_owned_mutex, 0)) {
+        if (owned_skip > 0 && owned_depth == 0) { owned_skip--; return 0; }
+        int r = pthread_mutex_lock(hm(m, -1));
+        if (!r) owned_depth++;
+        return r;
+    }
+    return pthread_mutex_lock(hm(m, -1));
+}
 int wnx_pthread_mutex_trylock(void *m) { return pthread_mutex_trylock(hm(m, -1)) ? 16 /* glibc EBUSY */ : 0; }
-int wnx_pthread_mutex_unlock(void *m) { return pthread_mutex_unlock(hm(m, -1)); }
+int wnx_pthread_mutex_unlock(void *m) {
+    if (__builtin_expect(m == wnx_owned_mutex, 0)) {
+        if (owned_depth > 0) owned_depth--;
+        else {
+            static int n;
+            if (__atomic_add_fetch(&n, 1, __ATOMIC_RELAXED) <= 20)
+                fprintf(stderr, "[wn] render lock given back by a thread that does not hold it (%d)%s\n", n, wnx_owned_fix ? ": its next enter is skipped" : "");
+            if (wnx_owned_fix) { owned_skip++; return 0; }
+        }
+    }
+    return pthread_mutex_unlock(hm(m, -1));
+}
 int wnx_pthread_condattr_init(int *a) { *a = 0; return 0; }
 int wnx_pthread_condattr_destroy(int *a) { (void)a; return 0; }
 int wnx_pthread_cond_init(void *c, const int *a) { (void)a; memset(c, 0, 48); hc(c); return 0; }

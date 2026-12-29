@@ -255,6 +255,7 @@ static void controller(float dt) {
         prev_rel = relative;
         if (debug) fprintf(stderr, "[wn] input mode: %s\n", relative ? "game" : "ui");
     }
+    { int sw, sh; win_size(&sw, &sh); pad_screen_h = (float)sh; }
     pad_frame(&pad_out, &ps, !relative, dt, SDL_GetTicks());
 }
 
@@ -332,6 +333,10 @@ static void per_frame(void) {
     if (wnx_bench_frame) wnx_bench_frame();
 }
 
+/* the tour pushes a stick: the real one, whose own events come all the time, is not heard until it lets go */
+static uint8_t axis_forced[AX_N];
+void wnx_input_stick(int a, int v, int on) { if (a >= 0 && a < AX_N) { axis[a] = on ? v : 0; axis_forced[a] = on != 0; } }
+
 static void translate(const SDL_Event *e) {
     int w, h;
     switch (e->type) {
@@ -356,7 +361,7 @@ static void translate(const SDL_Event *e) {
         if (debug && e->type == SDL_JOYBUTTONDOWN) fprintf(stderr, "[wn] joy button %d\n", e->jbutton.button);
         return;
     case SDL_JOYAXISMOTION:
-        if (e->jaxis.axis < AX_N) {
+        if (e->jaxis.axis < AX_N && !axis_forced[e->jaxis.axis]) {
             if (debug && (axis[e->jaxis.axis] / 16384) != (e->jaxis.value / 16384))
                 fprintf(stderr, "[wn] joy axis %d = %d\n", e->jaxis.axis, e->jaxis.value);
             axis[e->jaxis.axis] = e->jaxis.value;

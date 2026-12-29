@@ -196,6 +196,7 @@ void wnx_prof_swap(SDL_Window *w) {
     last_swap = now;
     if (ft > win_worst) win_worst = ft;
     win_frames++;
+    { extern void wnx_playlog_frame(double) __attribute__((weak)); if (wnx_playlog_frame) wnx_playlog_frame(ft); }      /* wn_nx_playlog.c */
     win_swap += swap_ms;
     win_gl += gl_ms;
     wnx_prof_run.frames++;
@@ -222,6 +223,7 @@ void wnx_prof_swap(SDL_Window *w) {
  * each), then records {pc, lr, thread index | 0x100 in the render frame's first phase | the tour's frame << 16, depth, 12 return
  * addresses}; tools/prof/nxsamples.py names them with warband.elf (kept per push in the batch directory). */
 #ifdef __SWITCH__
+Handle wnx_prof_handle(int i) { return i >= 0 && i < nth ? th[i].h : 0; }      /* wn_nx_playlog.c */
 #define SMAX 400000
 #define SDEPTH 12
 typedef struct { uint64_t pc, lr; uint32_t th, n; uint64_t ret[SDEPTH]; } wnx_sample;

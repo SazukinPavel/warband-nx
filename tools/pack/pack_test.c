@@ -16,6 +16,7 @@
 
 int wnx_pack_path(const char *path, char *out, size_t n);
 static const devoptab_t *dev;
+int wnx_prof_my_index(void) { return 0; }
 int AddDevice(const devoptab_t *d) { dev = d; return 0; }
 _ssize_t __real__read_r(struct _reent *r, int fd, void *buf, size_t n) { (void)r; return read(fd, buf, n); }
 _off_t __real__lseek_r(struct _reent *r, int fd, _off_t off, int whence) { (void)r; return lseek(fd, off, whence); }
@@ -68,7 +69,36 @@ int main(int argc, char **argv) {
     printf("%d threads: %d failures\n", nt, bad);
     return bad != 0;
 }
+/* PACK_MOD=<folder>: that mod's files from its mod.pack (built with WN_NX_GAMEDIR = the game folder itself), each
+ * texture opened twice as the game does; then back and forth between the mod's and the game's files */
+static int walk_mod(const char *mod) {
+    static const char *const sub[][4] = {{"Resource", ".brf"}, {"Textures", ".dds"}, {"Sounds", ".flac", ".ogg", ".wav"}};
+    int files = 0, bad = 0;
+    for (int d = 0; d < 3; d++) {
+        char folder[200], p[512];
+        snprintf(folder, sizeof folder, "Modules/%s/%s", mod, sub[d][0]);
+        snprintf(p, sizeof p, "%s/%s", game_dir, folder);
+        struct dirent **l;
+        int n = scandir(p, &l, NULL, alphasort);
+        for (int i = 0; i < n; i++) {
+            size_t k = strlen(l[i]->d_name);
+            for (int x = 1; x < 4 && sub[d][x]; x++) {
+                size_t xl = strlen(sub[d][x]);
+                if (k <= xl || strcasecmp(l[i]->d_name + k - xl, sub[d][x])) continue;
+                files++;
+                bad += check(game_dir, folder, l[i]->d_name, "%s/%s");
+                bad += check(game_dir, folder, l[i]->d_name, "./%s/%s");
+                if (files % 37 == 0) bad += check(game_dir, "Textures", files % 2 ? "stone_wall_2.dds" : "stone_wall_5.dds", "%s/%s");
+            }
+        }
+    }
+    char out[224];
+    if (wnx_pack_path("Modules/Native/Textures/x.dds", out, sizeof out)) bad++;
+    printf("%s: %d files, %d failures\n", mod, files, bad);
+    return bad != 0;
+}
 static int walk(void) {
+    if (getenv("PACK_MOD")) return walk_mod(getenv("PACK_MOD"));
     const char *game = game_dir;
     const char *spellings[] = {"%s/%s", "./%s/%s", "sdmc:/switch/warband/%s/%s"};
     const char *folders[][2] = {{"GLShaders", ".glsl"}, {"GLShadersOptimized", ".glsl"}, {"Textures", ".dds"}, {"CommonRes", ".brf"},

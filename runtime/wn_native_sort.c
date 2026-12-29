@@ -16,6 +16,62 @@
 wn_ret_rax_xmm0_xmm1 __real_f_e35690(uint64_t rdi, uint64_t rsi, uint64_t rdx, uint64_t rcx, uint64_t r8, uint64_t rsp,
                                      v4f xmm0, v4f xmm1, v4f xmm2, v4f xmm3);
 
+/* fill_buffers walks the frame's records four times (upload check, sorting keys, sort, last loop), each time record ->
+ * its mesh -> the mesh it was made from, three loads from main memory that wait for each other: a third of the time the
+ * logic thread waits for this function on the console (12-25). Fetched ahead here, one step of the chain at a time;
+ * tools/par/fbpar.py puts the calls into the lifted loops. v .. e: the records, i: the one being worked on. */
+void wn_fb_ahead(uint64_t v, uint64_t e, uint64_t i) {
+    const uint64_t *r = (const uint64_t *)(uintptr_t)v;
+    uint64_t n = (e - v) / 8;
+    if (i + 12 < n) __builtin_prefetch((const void *)(uintptr_t)(r[i + 12] + 0x940));
+    if (i + 8 < n) {
+        uint64_t m = *(const uint64_t *)(uintptr_t)(r[i + 8] + 0x940);
+        __builtin_prefetch((const void *)(uintptr_t)m);      /* its virtual table: a call per record (12-29) */
+        __builtin_prefetch((const void *)(uintptr_t)(m + 0xb0));
+        __builtin_prefetch((const void *)(uintptr_t)(m + 0x230));
+        __builtin_prefetch((const void *)(uintptr_t)(m + 0x2c4));
+    }
+    if (i + 4 < n) {
+        uint64_t m = *(const uint64_t *)(uintptr_t)(r[i + 4] + 0x940), from = *(const uint64_t *)(uintptr_t)(m + 0xb0);
+        if (from) {
+            __builtin_prefetch((const void *)(uintptr_t)(from + 0x230));
+            __builtin_prefetch((const void *)(uintptr_t)(from + 0x2c4));
+        }
+    }
+}
+
+/* rglScene::tick's lists (tools/par/scenetick.py): a particle system that has nothing to do still costs three loads from
+ * main memory, an entity several (4% and 3% of the logic thread in a battle, 12-25). v: the place in the list, e: its end */
+#define PFA(x) __builtin_prefetch((const void *)(uintptr_t)(x))
+void wn_ps_ahead(uint64_t v, uint64_t e) {
+    if (v + 6 * 8 < e) { uint64_t p = *(const uint64_t *)(uintptr_t)(v + 6 * 8); PFA(p); PFA(p + 0x108); PFA(p + 0x148); PFA(p + 0x178); PFA(p + 0x1b0); }
+}
+/* The particle systems of the entities to come (+0x318 .. +0x320), nearly all idle: found and fetched in three steps, so that
+ * wn_par_skel.c's ps_idle does not wait for each. All meshes too was tried: it cost 3.9 % of the logic thread and saved
+ * less (console, 12-29). wn_ent_deep = 0: without (the tour's "opt deep 0"). */
+#define LDP(x) (*(const uint64_t *)(uintptr_t)(x))
+int wn_ent_deep = 1;
+#define ENT(k) (v + (k) * 8 < e && (p = LDP(v + (k) * 8)) && LDP(LDP(p) + 0x40) == tick)
+static void ent_deep(uint64_t v, uint64_t e) {
+    const uint64_t tick = WN_FPTR(0xdfd4f0ull, i_dfd4f0);      /* rglStrategic_entity::tick: the other classes are smaller */
+    uint64_t p, b, z;
+    if (v + 6 * 8 < e) PFA(LDP(v + 6 * 8) + 0x318);
+    if (ENT(4) && (b = LDP(p + 0x318)) < LDP(p + 0x320)) PFA(b);
+    if (ENT(2)) {
+        b = LDP(p + 0x318); z = LDP(p + 0x320);
+        for (int k = 0; b < z && k < 4; b += 8, k++) { uint64_t q = LDP(b); PFA(q + 0x18); PFA(q + 0x1b0); PFA(q + 0x108); }
+    }
+}
+void wn_ent_ahead(uint64_t v, uint64_t e) {
+    /* the list is walked twice, the second time for the ticks themselves */
+    static uint64_t lv, le;
+    static int second;
+    if (e != le) second = 0; else if (v <= lv) second = 1;
+    lv = v; le = e;
+    if (second && wn_ent_deep) ent_deep(v, e);
+    if (v + 6 * 8 < e) { uint64_t p = *(const uint64_t *)(uintptr_t)(v + 6 * 8); PFA(p); PFA(p + 0x40); PFA(p + 0xa8); PFA(p + 0x17c); PFA(p + 0x1c0); }
+}
+
 typedef struct { uint64_t key, rec; } kv;
 static kv *ka, *kb;
 static size_t kcap;
@@ -28,6 +84,9 @@ static int native_sort(uint64_t *first, size_t n) {
         ka = a; kb = b; kcap = c;
     }
     for (size_t i = 0; i < n; i++) {
+        /* each key is two loads deep: the next records' are fetched ahead */
+        if (i + 24 < n) __builtin_prefetch((const void *)(uintptr_t)(first[i + 24] + 0x940));
+        if (i + 12 < n) __builtin_prefetch((const void *)(uintptr_t)(*(const uint64_t *)(uintptr_t)(first[i + 12] + 0x940) + 0x380));
         uint64_t mesh = *(const uint64_t *)(uintptr_t)(first[i] + 0x940);
         ka[i].key = *(const uint64_t *)(uintptr_t)(mesh + 0x380);
         ka[i].rec = first[i];

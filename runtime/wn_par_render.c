@@ -161,6 +161,15 @@ static void run_jobs(int t, uint64_t rsp) {
         int i = __atomic_fetch_add(&next_job, 1, __ATOMIC_RELAXED);
         if (i >= njobs) break;
         if (t == 0) serve();      /* the logic thread runs the calls workers post, also between its own renders */
+        if (i + 4 < njobs) { const char *e = (const char *)(uintptr_t)jobs[i + 4].ent; __builtin_prefetch(e); __builtin_prefetch(e + 64); __builtin_prefetch(e + 0x100); }
+        if (i + 2 < njobs) {      /* the entity's list of meshes */
+            const uint64_t *m = (const uint64_t *)(uintptr_t)LD64(jobs[i + 2].ent + 0x120), *me = (const uint64_t *)(uintptr_t)LD64(jobs[i + 2].ent + 0x128);
+            if (m && m < me) __builtin_prefetch(m);
+        }
+        if (i + 1 < njobs) {
+            const uint64_t *m = (const uint64_t *)(uintptr_t)LD64(jobs[i + 1].ent + 0x120), *me = (const uint64_t *)(uintptr_t)LD64(jobs[i + 1].ent + 0x128);
+            for (int k = 0; m && m < me && k < 8; m++, k++) __builtin_prefetch((void *)(uintptr_t)*m);
+        }
         if (jobs[i].follower) continue;
         for (int k = i; k >= 0; k = jobs[k].next_same) {
             job *j = &jobs[k];

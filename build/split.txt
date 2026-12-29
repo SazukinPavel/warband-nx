@@ -19,3 +19,20 @@ eba5b0:neosmart::SetEvent
 ec4da0:directx_thread_step
 ec8ab0:CMyD3DApplication::FrameMove
 dcfed0:rglWindow_manager::display
+102b050:Operation::run
+1054aa0:Statement_block::run_aux
+eb9ce0:rglCritical_section::is_hold
+102a820:Statement_block::do_end_try
+e1a930:rglSkeleton::setup_frames_dynamic
+107fa60:Agent::is_friend
+107fc40:Agent::test_agent
+1089060:Agent::ai_target_clear
+10888a0:Agent::get_shoot_speed
+107ff60:Agent::enemies_sighted
+1080380:Agent alarm check
+f2ccf0:std::_Deque_base<int>::_M_initialize_map
+ffc750:Mission::setup_battle_scene
+105c580:Mission::compute_normalized_count
+105c6f0:Mission::add_reinforcements
+f03080:Options_window::update_battle_size
+10ef220:nv_dds::CDDSImage::flip (wn_dds_flip.c)

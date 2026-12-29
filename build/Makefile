@@ -15,7 +15,7 @@ endif
 PLAT  ?= linux
 ifeq ($(MODE),nxabi)
 PLAT  := linuxnx
-EXTRA_RT := $(OUT)/rt/wn_nx_libc.o $(OUT)/rt/wn_nx_input.o $(OUT)/rt/wn_nx_pad.o $(OUT)/rt/wn_nx_setup.o $(OUT)/rt/wn_nx_launcher.o $(OUT)/rt/wn_nx_quality.o $(OUT)/rt/wn_nx_post.o $(OUT)/rt/wn_nx_glfilter.o $(OUT)/rt/wn_fmod.o $(OUT)/rt/wn_nx_prof.o $(OUT)/rt/wn_nx_bench.o $(OUT)/rt/wn_nx_diag.o $(OUT)/rt/wn_nx_tour.o \
+EXTRA_RT := $(OUT)/rt/wn_nx_libc.o $(OUT)/rt/wn_nx_input.o $(OUT)/rt/wn_nx_pad.o $(OUT)/rt/wn_nx_setup.o $(OUT)/rt/wn_nx_launcher.o $(OUT)/rt/wn_nx_quality.o $(OUT)/rt/wn_nx_post.o $(OUT)/rt/wn_nx_glfilter.o $(OUT)/rt/wn_fmod.o $(OUT)/rt/wn_nx_prof.o $(OUT)/rt/wn_nx_bench.o $(OUT)/rt/wn_nx_diag.o $(OUT)/rt/wn_nx_playlog.o $(OUT)/rt/wn_nx_tour.o \
             $(OUT)/rt/wn_nx_textfocus.o
 # SDL2 headers (the host has only the runtime library): libsdl2-dev unpacked here
 SDLINC ?= $(HOME)/warband-nx-out/sdl2-x86/usr
@@ -25,7 +25,7 @@ endif
 ifeq ($(MODE),nxdkmock)
 PLAT  := linuxnx
 DKMOCK := $(RT)/../tools/dk/mock
-EXTRA_RT := $(OUT)/rt/wn_nx_libc.o $(OUT)/rt/wn_nx_input.o $(OUT)/rt/wn_nx_pad.o $(OUT)/rt/wn_nx_setup.o $(OUT)/rt/wn_nx_launcher.o $(OUT)/rt/wn_nx_quality.o $(OUT)/rt/wn_nx_post.o $(OUT)/rt/wn_nx_glfilter.o $(OUT)/rt/wn_fmod.o $(OUT)/rt/wn_nx_prof.o $(OUT)/rt/wn_nx_bench.o $(OUT)/rt/wn_nx_diag.o $(OUT)/rt/wn_nx_tour.o \
+EXTRA_RT := $(OUT)/rt/wn_nx_libc.o $(OUT)/rt/wn_nx_input.o $(OUT)/rt/wn_nx_pad.o $(OUT)/rt/wn_nx_setup.o $(OUT)/rt/wn_nx_launcher.o $(OUT)/rt/wn_nx_quality.o $(OUT)/rt/wn_nx_post.o $(OUT)/rt/wn_nx_glfilter.o $(OUT)/rt/wn_fmod.o $(OUT)/rt/wn_nx_prof.o $(OUT)/rt/wn_nx_bench.o $(OUT)/rt/wn_nx_diag.o $(OUT)/rt/wn_nx_playlog.o $(OUT)/rt/wn_nx_tour.o \
             $(OUT)/rt/wn_nx_gl.o $(OUT)/rt/wn_nx_gltime.o $(OUT)/rt/dkgl/wn_dkgl.o $(OUT)/rt/dkmock.o $(OUT)/rt/wn_dkmock_glue.o \
             $(OUT)/rt/wn_nx_textfocus.o
 SDLINC ?= $(HOME)/warband-nx-out/sdl2-x86/usr
@@ -70,7 +70,7 @@ CC    := aarch64-linux-gnu-gcc
 CXX   := aarch64-linux-gnu-g++
 PLAT  := linuxnx
 CFLAGS += -DWN_DYNIMG -DWN_NX_STUBS -march=armv8-a+crc+crypto
-EXTRA_RT := $(OUT)/rt/wn_nx_libc.o $(OUT)/rt/wn_nx_stubs.o $(OUT)/rt/wn_nx_input.o $(OUT)/rt/wn_nx_pad.o $(OUT)/rt/wn_nx_setup.o $(OUT)/rt/wn_nx_launcher.o $(OUT)/rt/wn_nx_quality.o $(OUT)/rt/wn_nx_post.o $(OUT)/rt/wn_nx_glfilter.o $(OUT)/rt/wn_fmod.o $(OUT)/rt/wn_nx_prof.o $(OUT)/rt/wn_nx_bench.o $(OUT)/rt/wn_nx_diag.o $(OUT)/rt/wn_nx_tour.o
+EXTRA_RT := $(OUT)/rt/wn_nx_libc.o $(OUT)/rt/wn_nx_stubs.o $(OUT)/rt/wn_nx_input.o $(OUT)/rt/wn_nx_pad.o $(OUT)/rt/wn_nx_setup.o $(OUT)/rt/wn_nx_launcher.o $(OUT)/rt/wn_nx_quality.o $(OUT)/rt/wn_nx_post.o $(OUT)/rt/wn_nx_glfilter.o $(OUT)/rt/wn_fmod.o $(OUT)/rt/wn_nx_prof.o $(OUT)/rt/wn_nx_bench.o $(OUT)/rt/wn_nx_diag.o $(OUT)/rt/wn_nx_playlog.o $(OUT)/rt/wn_nx_tour.o
 endif
 ifeq ($(MODE),dyn)
 CFLAGS += -DWN_DYNIMG
@@ -98,8 +98,8 @@ endif
 GENSRC := $(sort $(wildcard $(GEN)/*.c))
 GENXX  := $(sort $(wildcard $(GEN)/*.cc))
 GENOBJ := $(patsubst $(GEN)/%.c,$(OUT)/gen/%.o,$(GENSRC)) $(patsubst $(GEN)/%.cc,$(OUT)/gen/%.o,$(GENXX))
-RTOBJ  := $(OUT)/rt/wn_eh.o $(OUT)/rt/wn_main.o $(OUT)/rt/wn_shims.o $(OUT)/rt/wn_native.o $(OUT)/rt/wn_native_sort.o $(OUT)/rt/wn_split.o $(OUT)/rt/wn_thunk_x86_64.o $(OUT)/rt/wn_diff.o $(OUT)/rt/wn_callorig_x86_64.o
-PROBE_LD += -Wl,--wrap=f_e35690      # the render records' stable sort natively (runtime/wn_native_sort.c)
+RTOBJ  := $(OUT)/rt/wn_eh.o $(OUT)/rt/wn_main.o $(OUT)/rt/wn_shims.o $(OUT)/rt/wn_native.o $(OUT)/rt/wn_native_sort.o $(OUT)/rt/wn_native_fixes.o $(OUT)/rt/wn_core_compat.o $(OUT)/rt/wn_tex_loader.o $(OUT)/rt/wn_dds_flip.o $(OUT)/rt/wn_native_ops.o $(OUT)/rt/wn_native_ai.o $(OUT)/rt/wn_lazy_deque.o $(OUT)/rt/wn_native_battle.o $(OUT)/rt/wn_split.o $(OUT)/rt/wn_thunk_x86_64.o $(OUT)/rt/wn_diff.o $(OUT)/rt/wn_callorig_x86_64.o
+PROBE_LD += -Wl,--wrap=f_10ef220 -Wl,--wrap=f_e3fcc0 -Wl,--wrap=f_e39c10 -Wl,--wrap=f_f2ccf0 -Wl,--wrap=f_ffc750 -Wl,--wrap=f_105c580 -Wl,--wrap=f_105c6f0 -Wl,--wrap=f_f03080 -Wl,--wrap=f_e35690 -Wl,--wrap=f_fdd5e0 -Wl,--wrap=f_102b050 -Wl,--wrap=f_1054aa0 -Wl,--wrap=f_eb9ce0 -Wl,--wrap=f_102a820 -Wl,--wrap=f_107fa60 -Wl,--wrap=f_107fc40 -Wl,--wrap=f_1089060 -Wl,--wrap=f_10888a0 -Wl,--wrap=f_107ff60 -Wl,--wrap=f_1080380      # the render records' stable sort natively (runtime/wn_native_sort.c); wn_native_fixes.c; wn_native_ops.c
 ifeq ($(MODE),a64)
 RTOBJ  := $(OUT)/rt/wn_eh.o $(OUT)/rt/wn_main.o $(OUT)/rt/wn_shims.o $(OUT)/rt/wn_native.o $(OUT)/rt/wn_thunk_aarch64.o $(OUT)/rt/wn_fstream_x86.o
 LIBS   := -lGL -lGLEW -lSDL2 -lstdc++ -lm -lpthread
@@ -135,6 +135,12 @@ EXTRA_RT += $(OUT)/rt/wn_par_tick2.o
 PROBE_LD := $(foreach f,fbfe10 10d5220 10768b0 fefed0 ef2710 e02f40 e23170 1096ff0 \
               126bde0 e5dc00 10cdba0 e5d160 10b7680 10b61a0 fef880 e5d970 e5cb90 10b78b0 10d0200 131aad0 e9eb00 e67f20 \
               f36070 10cbaa0 e5d4d0,-Wl,--wrap=f_$(f))
+endif
+
+# PROBE_SKEL=1: runtime/wn_probe_skel.c
+ifeq ($(PROBE_SKEL),1)
+EXTRA_RT += $(OUT)/rt/wn_probe_skel.o
+PROBE_LD += -Wl,--wrap=f_e1a930
 endif
 
 $(OUT)/wb_lifted: $(GENOBJ) $(RTOBJ) $(EXTRA_RT)

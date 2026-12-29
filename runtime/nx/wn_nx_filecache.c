@@ -22,6 +22,25 @@
 typedef struct ent { char *path; uint8_t *data; size_t size; uint64_t used; int refs; struct ent *next; } ent;
 static ent *ents;
 static size_t total;
+/* big mods (1429: 2.9 of 3.2 GB used, 12-22): the cache gives way so that FC_RESERVE stays free besides it */
+#define FC_RESERVE ((size_t)600 << 20)
+#define FC_MIN ((size_t)64 << 20)
+size_t wnx_mem_free(void) __attribute__((weak));       /* wn_nx_iotime.c; not in the host test */
+static size_t budget = FC_BUDGET;
+static int low;          /* memory ran out once (fc_drop) */
+static void set_budget(void) {
+    static unsigned n;
+    if (low) { budget = FC_MIN / 4; return; }      /* memory ran out once: 16 MB */
+    if (!wnx_mem_free || n++ % 64) return;
+    /* what the cache gave back stays in malloc's free lists (the heap's top does not come down): count its peak */
+    static size_t peak;
+    if (total > peak) peak = total;
+    size_t room = wnx_mem_free() + peak, b = room > FC_RESERVE + FC_MIN ? room - FC_RESERVE : FC_MIN;
+    if (b > FC_BUDGET) b = FC_BUDGET;
+    if (b + (16 << 20) < budget || (b == FC_BUDGET && budget != b))
+        fprintf(stderr, "[wn] file cache: at most %zu MB (%zu MB free with it)\n", b >> 20, room >> 20);
+    budget = b;
+}
 static uint64_t clock_;
 static struct { ent *e; off_t pos; } fds[FC_FDS];
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
@@ -48,7 +67,7 @@ static int eligible(const char *p) {
     return n > 4 && (!strcasecmp(p + n - 4, ".dds") || !strcasecmp(p + n - 4, ".brf"));
 }
 static void evict(size_t need) {
-    while (total + need > FC_BUDGET) {
+    while (total + need > budget) {
         ent **victim = NULL;
         for (ent **e = &ents; *e; e = &(*e)->next)
             if (!(*e)->refs && (!victim || (*e)->used < (*victim)->used)) victim = e;
@@ -58,6 +77,17 @@ static void evict(size_t need) {
         total -= v->size;
         free(v->data); free(v->path); free(v);
     }
+}
+
+/* Called by the allocator when an allocation fails (wn_nx_diag.c), maybe from inside fc_opened: only if the lock is free. */
+size_t fc_drop(void) {
+    if (pthread_mutex_trylock(&mu)) return 0;
+    size_t had = total;
+    low = 1; budget = 0;
+    evict(0);
+    size_t gave = had - total;
+    pthread_mutex_unlock(&mu);
+    return gave;
 }
 
 /* after the real open succeeded: attach the cached copy to fd (reading it whole the first time) */
@@ -72,8 +102,9 @@ void fc_opened(void *ctx, const char *path, int flags, int fd) {
         struct stat st;
         if (real.fstat(ctx, fd, &st) == 0 && st.st_size > 0 && (size_t)st.st_size <= FC_MAXFILE) {
             size_t sz = (size_t)st.st_size;
+            set_budget();
             evict(sz);
-            uint8_t *d = total + sz <= FC_BUDGET ? malloc(sz) : NULL;
+            uint8_t *d = total + sz <= budget ? malloc(sz) : NULL;
             size_t got = 0;
             while (d && got < sz) {
                 ssize_t k = real.read(ctx, fd, d + got, sz - got);

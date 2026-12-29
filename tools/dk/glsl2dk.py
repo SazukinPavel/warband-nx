@@ -53,9 +53,10 @@ if not LATE_DISCARD: sys.argv.remove('--keep-discard')
 def late_discard(src):
     if not re.search(r'\bdiscard\s*;', src):
         return src
-    if re.search(r'\breturn\b', src):
-        raise SystemExit('late discard: a shader with return')
     m = re.search(r'\bvoid\s+main\s*\(\s*\)\s*\{', src)
+    # helper functions of mods' shaders (The Last Days) may return; main itself, or a discard in a helper, may not
+    if re.search(r'\breturn\b', src[m.start() if m else 0:]) or re.search(r'\bdiscard\s*;', src[:m.start() if m else 0]):
+        return src      # left as written
     end = src.rindex('}')     # main is the last function (glsl-optimizer's output)
     if not m or end < m.end():
         raise SystemExit('late discard: no main')
@@ -158,6 +159,11 @@ def std140(uniforms):
     return out, (off + 15) // 16 * 16
 
 
+# uniforms with an initial value (The Last Days: "uniform float swy_ui_opacity = 1.0f;", set only by the authors' own
+# tools) keep that value: the game does not know them
+UNI_INIT = re.compile(r'^\s*uniform\s+(\w+\s+\w+\s*=)', re.M)
+
+
 def main():
     sdir, odir = sys.argv[1], sys.argv[2]
     os.makedirs(odir, exist_ok=True)
@@ -205,9 +211,9 @@ def main():
         v = head + ''.join('layout(location = %d) in %s %s;\n' % (p['attribs'].get(name, 15), ty, name)
                            for q, ty, name, cnt, _ in vd if q == 'attribute')
         v += ''.join('layout(location = %d) out %s %s;\n' % (vary[name], ty, name) for q, ty, name, cnt, _ in vd if q == 'varying')
-        v += block + samp + body(vsrc)
+        v += block + samp + UNI_INIT.sub(r'const \1', body(vsrc))
         f = head + ''.join('layout(location = %d) in %s %s;\n' % (vary[name], ty, name) for q, ty, name, cnt, _ in fd if q == 'varying')
-        f += 'layout(location = 0) out vec4 wn_FragColor;\n' + block + samp + body(fsrc)
+        f += 'layout(location = 0) out vec4 wn_FragColor;\n' + block + samp + UNI_INIT.sub(r'const \1', body(fsrc))
         k = '%016x' % key
         open(os.path.join(gdir, k + '.vert'), 'w').write(v)
         open(os.path.join(gdir, k + '.frag'), 'w').write(f)

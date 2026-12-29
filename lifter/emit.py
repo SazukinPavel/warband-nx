@@ -154,6 +154,11 @@ BLOCK_PREFIX = {
 #   20 frames of the battle water's ripples were that texture (the grain on the water). So: not called for those,
 #   as in the game; called for every other texture (the TexturesHD versions, as the game takes them).
 CALL_ZERO = {0xdfe8a7: ('LD32((rbp + (uint64_t)-4820ll)) != 0', 'fcaseopen of an unwritten buffer (rglTexture::init_Imp, a texture with numbered frames)')}
+# allocations made bigger (an OR to the size). The bone matrix buffers of rglRenderer::process_render_record_main and
+#   render_rc_hlsl are allocated once, for the bone count of the first skinned mesh drawn (count * 256 bytes), then
+#   count * 64 bytes of every mesh are copied in: a first mesh of 7 bones and a later one of 32 write past the end
+#   (AddressSanitizer with Prophesy of Pendor; the original game's heap is damaged the same way). 16 KB = 256 bones.
+GROW = {0xe289ff: 0x4000, 0xe2a417: 0x4000}
 # functions replaced by native code (runtime/wn_native.c), called with the same register parameters
 NATIVE = {
     0x10eeed0: 'wn_native_dds_swap',                # nv_dds::CDDSImage::swap(void*, void*, unsigned) (rsi, rdx, rcx)
@@ -1255,7 +1260,10 @@ class Fn:
             return f'{r}_f = ({vexpr})[0];'
         return f'{r} = {vexpr};'
 
-    def ret_stmt(self):
+    def ret_stmt(self, called=False):
+        """called: right after the call that a jump out of the function is. What the function returns is what that call left in the vector
+        registers; an argument of it may have been in the same register as an f32 (the use found at this address is that one)"""
+        xv = (lambda r: r) if called else self.xv
         fl = ret_fields(self.S.outs)
         for r in fl:
             self.locals.add(r)
@@ -1264,9 +1272,9 @@ class Fn:
         if fl == ['rax']:
             return 'return rax;'
         if fl == ['xmm0']:
-            return f'return {self.xv("xmm0")};'
+            return f'return {xv("xmm0")};'
         rt = ret_type(self.S.outs)
-        return f'{{ {rt} r_; ' + ' '.join(f'r_.{r} = {self.xv(r) if r.startswith("xmm") else r};' for r in fl) + ' return r_; }'
+        return f'{{ {rt} r_; ' + ' '.join(f'r_.{r} = {xv(r) if r.startswith("xmm") else r};' for r in fl) + ' return r_; }'
 
     def call_direct(self, g, rsp_expr):
         s = self.A.S[g]
@@ -1392,6 +1400,8 @@ class Fn:
             if self.P.plt_lo <= t < self.P.plt_hi:
                 name = self.P.import_at(t)
                 out = self.call_import(name, 'rsp')
+                if ins.addr in GROW:
+                    out.insert(0, f'rdi |= {hx(GROW[ins.addr])};')
                 if self.f.term.get(ins.addr, ('',))[0] == 'noreturn':
                     out.append(f'wn_unreachable({hx(ins.addr)});')
                 return out
@@ -1415,12 +1425,12 @@ class Fn:
         if k == 'jmp':
             return [f'goto {self.label(t[1])};']
         if k == 'tail':
-            return self.call_direct(t[1], 'rsp') + [self.ret_stmt()]
+            return self.call_direct(t[1], 'rsp') + [self.ret_stmt(called=True)]
         if k == 'tailimp':
-            return self.call_import(t[1], 'rsp + 8') + [self.ret_stmt()]
+            return self.call_import(t[1], 'rsp + 8') + [self.ret_stmt(called=True)]
         if k == 'tailind':
             tg = self.rd(ins, ops[0])
-            return self.call_indirect(ins, tg, 'rsp + 8', tail=True) + [self.ret_stmt()]
+            return self.call_indirect(ins, tg, 'rsp + 8', tail=True) + [self.ret_stmt(called=True)]
         if k == 'switch':
             return self.switch(ins, ops, t[1])
         raise Unsupported(f'jmp kind {k}')
@@ -1454,9 +1464,9 @@ class Fn:
         if t[0] == 'jcc':
             return [f'if {c} goto {self.label(t[1])};']
         if t[0] == 'jcctail':
-            return [f'if {c} {{'] + ['  ' + x for x in self.call_direct(t[1], 'rsp')] + ['  ' + self.ret_stmt(), '}']
+            return [f'if {c} {{'] + ['  ' + x for x in self.call_direct(t[1], 'rsp')] + ['  ' + self.ret_stmt(called=True), '}']
         if t[0] == 'jcctailimp':
-            return [f'if {c} {{'] + ['  ' + x for x in self.call_import(t[1], 'rsp + 8')] + ['  ' + self.ret_stmt(), '}']
+            return [f'if {c} {{'] + ['  ' + x for x in self.call_import(t[1], 'rsp + 8')] + ['  ' + self.ret_stmt(called=True), '}']
         raise Unsupported(f'jcc kind {t}')
 
     # ================================================================ function

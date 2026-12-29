@@ -14,6 +14,11 @@
 #include <sys/stat.h>
 #include "wn_nx_filecache.h"
 
+/* memory above the heap's top, never used so far (mallinfo would walk the whole heap, ~100 ms) */
+#include <unistd.h>
+extern char *fake_heap_end;
+size_t wnx_mem_free(void) { char *top = sbrk(0); return top == (char *)-1 || top > fake_heap_end ? 0 : (size_t)(fake_heap_end - top); }
+
 _ssize_t __real__read_r(struct _reent *r, int fd, void *buf, size_t n);
 int __real__open_r(struct _reent *r, const char *path, int flags, int mode);
 _off_t __real__lseek_r(struct _reent *r, int fd, _off_t off, int whence);
@@ -58,24 +63,37 @@ static void open_kind(const char *path, uint64_t ticks);
 int wnx_dc_missing(const char *path);       /* wn_nx_libc.c: the folder listing in memory says it is not there */
 void wnx_dc_forget(const char *path);
 int wnx_pack_path(const char *path, char *out, size_t n);      /* wn_nx_pack.c */
-int __wrap__open_r(struct _reent *r, const char *path, int flags, int mode) {
+int wnx_dc_there(const char *path);
+int wnx_lazy_open(struct _reent *r, const char *path);         /* wn_nx_lazyopen.c */
+/* the open itself. quiet: a file whose open was counted already (wn_nx_lazyopen.c) */
+int wnx_open_now(struct _reent *r, const char *path, int flags, int mode, int quiet) {
     uint64_t t = armGetSystemTick();
     char packed[224];
     int fd = -1, in_pack = 0;
     if (!(flags & (O_WRONLY | O_RDWR | O_CREAT))) in_pack = wnx_pack_path(path, packed, sizeof packed);     /* in glsl.pack / data.pack / dksh.pack */
     if (flags & O_CREAT) wnx_dc_forget(path);      /* a new file: its folder's listing in memory is out of date */
     /* the packs first: a file that is only in a pack (build.sh puts the shaders on the card only in dksh.pack) is not in its folder's listing */
-    else if (!in_pack && !(flags & (O_WRONLY | O_RDWR)) && wnx_dc_missing(path)) { r->_errno = ENOENT; return -1; }
+    else if (!in_pack && !(flags & (O_WRONLY | O_RDWR))) {
+        int there = wnx_dc_there(path);
+        if (!there) { r->_errno = ENOENT; return -1; }
+        if (there < 0) quiet |= 2;      /* not known: opened now */
+    }
+    size_t l = strlen(path);
+    if (!quiet && !(flags & (O_WRONLY | O_RDWR | O_CREAT)) && l > 4 && !strcasecmp(path + l - 4, ".dds") && (fd = wnx_lazy_open(r, path)) >= 0) {
+        __atomic_add_fetch(&io_opens, 1, __ATOMIC_RELAXED);
+        open_kind(path, armGetSystemTick() - t);
+        return fd;
+    }
     if (in_pack)
         if ((fd = __real__open_r(r, packed, flags, mode)) >= 0) __atomic_add_fetch(&io_pack_opens, 1, __ATOMIC_RELAXED);
     if (fd < 0) fd = __real__open_r(r, path, flags, mode);
-    __atomic_add_fetch(&io_opens, 1, __ATOMIC_RELAXED);
-    open_kind(path, armGetSystemTick() - t);
+    if (!(quiet & 1)) { __atomic_add_fetch(&io_opens, 1, __ATOMIC_RELAXED); open_kind(path, armGetSystemTick() - t); }
     fc_setup();
     fc_opened(r, path, flags, fd);      /* a texture or model: read whole now (counted below) or found in memory */
     __atomic_add_fetch(&io_ticks, armGetSystemTick() - t, __ATOMIC_RELAXED);
     return fd;
 }
+int __wrap__open_r(struct _reent *r, const char *path, int flags, int mode) { return wnx_open_now(r, path, flags, mode, 0); }
 /* opens per kind of file (extension or folder), for the log: how many and how long */
 #define OK_N 24
 static struct { char ext[12]; unsigned long n; uint64_t ticks; } okind[OK_N];

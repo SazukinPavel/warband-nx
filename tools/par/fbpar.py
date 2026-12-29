@@ -63,4 +63,13 @@ if 'wn_par_fb_loop' not in whole:
     print('fbpar: hooks inserted into', fn)
 else:
     print('fbpar: hooks already in', fn)
+# the serial loops: the next records' lines fetched ahead (runtime/wn_native_sort.c wn_fb_ahead)
+src = open(fn).read().split('\n')
+if not any('wn_fb_ahead' in l for l in src):
+    for lab, vec, idx in (('L_e2e360:', 'LD64((rsp + 0x28ull))', 'LD64((rsp + 0x18ull))'), ('L_e2ea9a:', 'LD64((rsp + 0x38ull))', 'rdx')):
+        i = next(k for k, l in enumerate(src) if l.startswith(lab))
+        assert 'WN_LOOPHEAD' in src[i + 1]
+        src.insert(i + 2, '  { extern void wn_fb_ahead(uint64_t, uint64_t, uint64_t); uint64_t c_ = %s; wn_fb_ahead(LD64(c_), LD64(c_ + 8), %s); }' % (vec, idx))
+    open(fn, 'w').write('\n'.join(src))
+    print('fbpar: records fetched ahead in the serial loops')
 print('fbpar: %d lines of the pass, %d flag variables' % (len(one) + len(side), len(decl)))

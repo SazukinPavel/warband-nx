@@ -29,11 +29,17 @@ LIBS  := -lSDL2 -lglad -lEGL -lglapi -ldrm_nouveau -lstdc++ -lzstd -lnx -lm
 GENSRC := $(sort $(wildcard $(GEN)/*.c))
 GENXX  := $(sort $(wildcard $(GEN)/*.cc))
 GENOBJ := $(patsubst $(GEN)/%.c,$(GENOUT)/%.o,$(GENSRC)) $(patsubst $(GEN)/%.cc,$(GENOUT)/%.o,$(GENXX))
-RTOBJ  := $(OUT)/rt/wn_eh.o $(OUT)/rt/wn_fstream_x86.o $(OUT)/rt/wn_main.o $(OUT)/rt/wn_shims.o $(OUT)/rt/wn_native.o $(OUT)/rt/wn_native_sort.o $(OUT)/rt/wn_split.o $(OUT)/rt/wn_nx_main.o $(OUT)/rt/wn_nx_libc.o \
-          $(OUT)/rt/wn_nx_stubs.o $(OUT)/rt/wn_nx_input.o $(OUT)/rt/wn_nx_pad.o $(OUT)/rt/wn_nx_setup.o $(OUT)/rt/wn_nx_launcher.o $(OUT)/rt/wn_nx_quality.o $(OUT)/rt/wn_nx_post.o $(OUT)/rt/wn_nx_glfilter.o $(OUT)/rt/wn_fmod.o $(OUT)/rt/wn_nx_prof.o $(OUT)/rt/wn_nx_bench.o $(OUT)/rt/wn_nx_shcache.o $(OUT)/rt/wn_nx_gltime.o $(OUT)/rt/wn_nx_gl.o $(OUT)/rt/wn_thunk_aarch64.o $(OUT)/rt/wn_nx_textfocus.o $(OUT)/rt/wn_nx_iotime.o $(OUT)/rt/wn_nx_filecache.o $(OUT)/rt/wn_nx_pack.o
+RTOBJ  := $(OUT)/rt/wn_eh.o $(OUT)/rt/wn_fstream_x86.o $(OUT)/rt/wn_main.o $(OUT)/rt/wn_shims.o $(OUT)/rt/wn_native.o $(OUT)/rt/wn_native_sort.o $(OUT)/rt/wn_native_fixes.o $(OUT)/rt/wn_core_compat.o $(OUT)/rt/wn_dds_flip.o $(OUT)/rt/wn_native_ops.o $(OUT)/rt/wn_native_ai.o $(OUT)/rt/wn_lazy_deque.o $(OUT)/rt/wn_native_battle.o $(OUT)/rt/wn_split.o $(OUT)/rt/wn_nx_main.o $(OUT)/rt/wn_nx_libc.o \
+          $(OUT)/rt/wn_nx_stubs.o $(OUT)/rt/wn_nx_input.o $(OUT)/rt/wn_nx_pad.o $(OUT)/rt/wn_nx_setup.o $(OUT)/rt/wn_nx_launcher.o $(OUT)/rt/wn_nx_quality.o $(OUT)/rt/wn_nx_post.o $(OUT)/rt/wn_nx_glfilter.o $(OUT)/rt/wn_fmod.o $(OUT)/rt/wn_nx_prof.o $(OUT)/rt/wn_nx_bench.o $(OUT)/rt/wn_nx_shcache.o $(OUT)/rt/wn_nx_gltime.o $(OUT)/rt/wn_nx_gl.o $(OUT)/rt/wn_thunk_aarch64.o $(OUT)/rt/wn_nx_textfocus.o $(OUT)/rt/wn_nx_iotime.o $(OUT)/rt/wn_nx_filecache.o $(OUT)/rt/wn_nx_pack.o $(OUT)/rt/wn_nx_lazyopen.o $(OUT)/rt/wn_tex_loader.o
 
 # the render records' stable sort natively (runtime/wn_native_sort.c)
-LDFLAGS += -Wl,--wrap=f_e35690
+LDFLAGS += -Wl,--wrap=f_f2ccf0 -Wl,--wrap=f_ffc750 -Wl,--wrap=f_105c580 -Wl,--wrap=f_105c6f0 -Wl,--wrap=f_f03080 -Wl,--wrap=f_e35690 -Wl,--wrap=f_fdd5e0 -Wl,--wrap=f_102b050 -Wl,--wrap=f_1054aa0 -Wl,--wrap=f_eb9ce0 -Wl,--wrap=f_102a820 -Wl,--wrap=f_107fa60 -Wl,--wrap=f_107fc40 -Wl,--wrap=f_1089060 -Wl,--wrap=f_10888a0 -Wl,--wrap=f_107ff60 -Wl,--wrap=f_1080380
+# block-compressed levels that are not whole blocks turned upside down right (runtime/wn_dds_flip.c)
+LDFLAGS += -Wl,--wrap=f_10ef220
+# materials of the game itself that a mod does not load (runtime/wn_core_compat.c)
+LDFLAGS += -Wl,--wrap=f_e3fcc0
+# a texture read without the queue of textures locked (runtime/wn_tex_loader.c)
+LDFLAGS += -Wl,--wrap=f_e39c10
 # reading of files timed (runtime/nx/wn_nx_iotime.c)
 LDFLAGS += -Wl,--wrap=_read_r -Wl,--wrap=_open_r -Wl,--wrap=_lseek_r -Wl,--wrap=_close_r
 
@@ -101,7 +107,7 @@ endif
 
 # the benchmark's diagnostic battles (runtime/nx/wn_nx_diag.c): allocations, locks, the frame timeline
 # (runtime/nx/wn_nx_frametl.c; the five game functions are split) - each wrapper tests wnx_diag first
-RTOBJ  += $(OUT)/rt/wn_nx_diag.o $(OUT)/rt/wn_nx_frametl.o $(OUT)/rt/wn_nx_tour.o
+RTOBJ  += $(OUT)/rt/wn_nx_diag.o $(OUT)/rt/wn_nx_playlog.o $(OUT)/rt/wn_nx_frametl.o $(OUT)/rt/wn_nx_tour.o
 LDFLAGS += $(foreach f,eba4c0 eba5b0 ec4da0 ec8ab0 dcfed0 10e1070 ec46b0,-Wl,--wrap=f_$(f)) \
            $(foreach f,_malloc_r _calloc_r _realloc_r _memalign_r _free_r SDL_LockMutex pthread_mutex_lock,-Wl,--wrap=$(f))
 

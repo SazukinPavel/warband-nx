@@ -54,6 +54,13 @@ static DkImage swap_img[NSWAP], depth_img;
 static DkImage ms_color, ms_depth, ms_resolved;     /* ms_resolved: the 2D engine's resolve target, then copied */
 static int ms_on, ms_bound = -1;
 static struct heap *ms_heap;
+/* the 4x colour with the hardware's lossless compression (a pixel inside a triangle has one colour, not four, to write and
+ * read): dkgl.cfg ms_comp=1. In a tour both exist and the tour changes over ("opt mscomp 0|1", dkgl_ms_comp), at a frame's end */
+static DkImage ms_color_c;
+static struct heap *msc_heap;
+static int ms_comp_now;
+int dkgl_ms_comp;
+#define MS_COLOR (ms_comp_now ? &ms_color_c : &ms_color)
 static int swap_slot = -1;
 static int win_w = 1280, win_h = 720;
 static uint64_t seq;                 /* frames submitted */
@@ -123,6 +130,7 @@ typedef struct heap {
     uint32_t size, flags;
     span *fr;
     int nfr, cap;
+    int bufs;        /* of buf_heaps: its pieces may be kept by size (bc_*) */
     int rover;       /* next fit: the search starts at the free span the last allocation came from */
     struct heap *next;
 } heap;
@@ -170,8 +178,7 @@ static int span_alloc(heap *h, uint32_t size, uint32_t align, uint32_t *off) {
     }
     return 0;
 }
-static void span_free(heap *h, uint32_t off, uint32_t size) {
-    MOCK_FREE(h, off, size);
+static void span_free_(heap *h, uint32_t off, uint32_t size) {
     int i = 0;
     while (i < h->nfr && h->fr[i].off < off) i++;
     if (h->nfr == h->cap) { h->cap *= 2; h->fr = realloc(h->fr, sizeof(span) * (size_t)h->cap); }
@@ -190,17 +197,84 @@ static void span_free(heap *h, uint32_t off, uint32_t size) {
     }
 }
 
+static void span_free(heap *h, uint32_t off, uint32_t size) { MOCK_FREE(h, off, size); span_free_(h, off, size); }
+
 typedef struct { heap *h; uint32_t off, size; } alloc_t;
 /* depth renderbuffers live in heaps of their own: an image of a special memory kind (depth, compressed colour)
  * re-maps its range of the memory block's second GPU mapping to that kind (deko3d dk_memblock.cpp,
  * getGpuAddrForImage), so its memory must not be handed to ordinary textures afterwards */
 static heap *buf_heaps, *img_heaps, *stage_heaps, *fb_heap, *rb_heaps;
+static uint64_t mono_ns(void);
 
+/* Buffers (glBufferData gives every buffer new memory each frame: thousands of allocations): freed pieces are kept by
+ * size class and handed out again at once. In a battle of 420 the console spent 42% of the time the logic thread waits
+ * for the render thread (6% of the frame) walking the free spans (12-25). A class is at most 1/8 larger than what was asked. */
+#define BC_MAX (1u << 20)
+#define BC_KEEP (48u << 20)      /* bytes kept at most */
+typedef struct { heap *h; uint32_t off; } bc_ent;
+static struct { bc_ent *e; int n, cap; } bc[96];
+static uint32_t bc_bytes;
+static int bc_class(uint32_t size, uint32_t *rounded) {      /* 256-byte steps up to 4 KB, then 8 steps per doubling */
+    uint32_t q = (size + 255) >> 8;
+    if (!q) q = 1;
+    if (q <= 16) { *rounded = q << 8; return (int)q - 1; }
+    int sh = 28 - __builtin_clz(q - 1);      /* q-1 in [8 << sh, 16 << sh) */
+    uint32_t m = ((q - 1) >> sh) + 1;        /* 9..16 */
+    *rounded = (m << sh) << 8;
+    return 16 + (sh - 1) * 8 + (int)m - 9;
+}
+static int bc_get(uint32_t size, alloc_t *a) {
+    uint32_t r; int c = bc_class(size, &r);
+    if (!bc[c].n) return 0;
+    bc_ent e = bc[c].e[--bc[c].n];
+    a->h = e.h; a->off = e.off; a->size = r; bc_bytes -= r;
+    MOCK_ALLOC(e.h, e.off, r);
+    return 1;
+}
+static int bc_put(heap *h, uint32_t off, uint32_t size) {
+    uint32_t r;
+    if (!h->bufs || size > BC_MAX || bc_bytes + size > BC_KEEP) return 0;
+    int c = bc_class(size, &r);
+    if (r != size) return 0;
+    if (bc[c].n == bc[c].cap) { bc[c].cap = bc[c].cap ? 2 * bc[c].cap : 64; bc[c].e = realloc(bc[c].e, sizeof(bc_ent) * (size_t)bc[c].cap); }
+    MOCK_FREE(h, off, size);
+    bc[c].e[bc[c].n++] = (bc_ent){h, off}; bc_bytes += size;
+    return 1;
+}
+static int bc_flush(void) {      /* everything kept back to the free spans; 0: there was nothing */
+    if (!bc_bytes) return 0;
+    for (int c = 0; c < 96; c++) {
+        while (bc[c].n) {
+            bc_ent e = bc[c].e[--bc[c].n];
+            uint32_t r = c < 16 ? (uint32_t)(c + 1) << 8 : (uint32_t)((c - 16) % 8 + 9) << ((c - 16) / 8 + 1) << 8;
+            span_free_(e.h, e.off, r);
+        }
+    }
+    bc_bytes = 0;
+    return 1;
+}
+size_t wnx_mem_free(void) __attribute__((weak));       /* wn_nx_iotime.c */
 static int alloc_in(heap **list, uint32_t chunk, uint32_t flags, uint32_t size, uint32_t align, alloc_t *a) {
-    for (heap *h = *list; h; h = h->next)
-        if (span_alloc(h, size, align, &a->off)) { a->h = h; a->size = size; return 1; }
+    int bufs = list == &buf_heaps;
+    if (bufs && size <= BC_MAX && align <= 256) {
+        if (bc_get(size, a)) return 1;
+        bc_class(size, &size);
+    }
+    for (int pass = 0; pass < 2; pass++) {
+        for (heap *h = *list; h; h = h->next)
+            if (span_alloc(h, size, align, &a->off)) { a->h = h; a->size = size; return 1; }
+        if (!bufs || !bc_flush()) break;      /* before a new block: what is kept, joined again */
+    }
+    /* little memory left (big mods): small blocks (4 MB): less left over, and a shorter stop when one is made in the middle of a
+     * battle (16 MB: 80-115 ms frames in A Clash of Kings, 12-29); none at all: what is asked */
+    if (wnx_mem_free && *list && wnx_mem_free() < ((size_t)700 << 20) && chunk > (4u << 20)) chunk = 4u << 20;
+    uint64_t t0 = mono_ns();
     heap *h = heap_new(size + align > chunk ? size + align : chunk, flags);
+    if (!h && size + align < chunk) h = heap_new(size + align, flags);
     if (!h) return 0;
+    LOG("new block: %u MB for %s, %.1f ms (frame %llu)\n", h->size >> 20, bufs ? "buffers" : list == &img_heaps ? "textures" : list == &stage_heaps ? "uploads" : "targets",
+        (double)(mono_ns() - t0) / 1e6, (unsigned long long)seq);
+    h->bufs = bufs;
     h->next = *list;
     *list = h;
     if (!span_alloc(h, size, align, &a->off)) return 0;
@@ -221,7 +295,7 @@ static void run_deferred(void) {
     int k = 0;
     for (int i = 0; i < ndfr; i++) {
         if (dfr[i].seq < done_seq) {
-            if (dfr[i].a.h) span_free(dfr[i].a.h, dfr[i].a.off, dfr[i].a.size);
+            if (dfr[i].a.h && !bc_put(dfr[i].a.h, dfr[i].a.off, dfr[i].a.size)) span_free(dfr[i].a.h, dfr[i].a.off, dfr[i].a.size);
             if (dfr[i].desc > 0) desc_release(dfr[i].desc);
         } else dfr[k++] = dfr[i];
     }
@@ -439,6 +513,9 @@ static void tex_descriptors(struct tex *t);
 static int stage(const void *data, uint32_t n, alloc_t *a);
 static void cursor_init(const char *dir);
 static tex black, incomplete;      /* see dkgl init */
+const char *dkgl_mod_shaders;       /* a mod's own shaders' folder, set before dkgl_init (NULL: none) */
+/* called for the game's shaders and then for a mod's own (Modules/<mod>/dkshaders, tools/dk/merge.py --only-new):
+ * added to the table; a program that is there already is skipped */
 static void load_programs(const char *dir) {
     char p[512];
     snprintf(p, sizeof p, "%s/programs.bin", dir);
@@ -446,9 +523,13 @@ static void load_programs(const char *dir) {
     if (!f) { LOG("no %s\n", p); return; }
     uint32_t n = 0;
     if (fread(&n, 4, 1, f) != 1) n = 0;
-    pt = calloc(n, sizeof *pt);
-    code_heap = heap_new(16 << 20, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached | DkMemBlockFlags_Code);
-    for (uint32_t i = 0; i < n; i++) {
+    int had = npt;
+    pentry *bigger = realloc(pt, (size_t)(npt + n) * sizeof *pt);
+    if (!bigger) { fclose(f); return; }
+    pt = bigger;
+    memset(pt + npt, 0, n * sizeof *pt);
+    if (!code_heap) code_heap = heap_new(16 << 20, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached | DkMemBlockFlags_Code);
+    for (uint32_t i = (uint32_t)had; i < (uint32_t)had + n; i++) {
         pentry *e = &pt[i];
         uint32_t hdr[5];
         if (fread(hdr, 4, 5, f) != 5) break;
@@ -487,8 +568,8 @@ static void load_programs(const char *dir) {
         e->ok = ok;
     }
     fclose(f);
-    npt = (int)n;
-    LOG("%d precompiled programs\n", npt);
+    npt = had + (int)n;
+    LOG("%u precompiled programs from %s\n", n, dir);
     /* debugging: <dir>/var/variants.txt (tools/dk/variants.py): N, then keys; <dir>/var/<key>.v1..vN.fsh.dksh.
      * Not in the release build (FINAL=1): with them loaded, both stick clicks stepped the water through the debug
      * shaders and never reached the game (wn_nx_input.c) */
@@ -593,6 +674,7 @@ static void read_options(const char *shader_dir) {
         if (!strncmp(l, "upload_wait=", 12)) opt_upload_wait = atoi(l + 12);
         if (!strncmp(l, "upload_batch=", 13)) opt_upload_batch = atoi(l + 13);
         if (!strncmp(l, "msaa=", 5)) opt_msaa = atoi(l + 5);
+        if (!strncmp(l, "ms_comp=", 8)) dkgl_ms_comp = atoi(l + 8);
         if (!strncmp(l, "tex_pad=", 8)) opt_tex_pad = (atoi(l + 8) + 511) & ~511;
         if (!strncmp(l, "events=", 7)) opt_events = atoi(l + 7);
         if (!strncmp(l, "resolve_direct=", 15)) opt_resolve_direct = atoi(l + 15);
@@ -603,6 +685,10 @@ static void read_options(const char *shader_dir) {
     LOG("options from %s: sync=%d upload_wait=%d upload_batch=%d msaa=%d tex_pad=%d\n", p, opt_sync, opt_upload_wait, opt_upload_batch, opt_msaa, opt_tex_pad);
 }
 
+/* the start, step by step, on the card at once: an error of the release deko3d ends the program right there, without a
+ * line (the last step in the log is the one that failed) */
+static void start_step(const char *what) { LOG("start: %s\n", what); fflush(stderr); fsync(fileno(stderr)); }
+
 int dkgl_init(void *native_window, int w, int h, const char *shader_dir) {
     win_w = w; win_h = h;
     read_options(shader_dir);
@@ -610,7 +696,9 @@ int dkgl_init(void *native_window, int w, int h, const char *shader_dir) {
     dkDeviceMakerDefaults(&dm);
     dm.cbDebug = dbg;
     dm.flags = DkDeviceFlags_DepthMinusOneToOne | DkDeviceFlags_OriginLowerLeft;
+    start_step("device");
     dev = dkDeviceCreate(&dm);
+    start_step("queue");
     DkQueueMaker qm;
     dkQueueMakerDefaults(&qm, dev);
     qm.flags = DkQueueFlags_Graphics;
@@ -681,10 +769,29 @@ int dkgl_init(void *native_window, int w, int h, const char *shader_dir) {
         dkImageInitialize(&ms_resolved, &rl, mh->mb, csz + dsz);
         ms_on = 1;
         LOG("MSAA 4x: %ux%u, %u + %u + %u bytes\n", (unsigned)w, (unsigned)h, csz, dsz, rsz);
+        int both = 0;
+#ifdef WN_BENCH_TAG
+        { FILE *t = fopen(WN_NX_GAMEDIR "tour" WN_BENCH_TAG ".txt", "r"); if (t) { fclose(t); both = 1; } }
+#endif
+        if (both || dkgl_ms_comp) {
+            lm.type = DkImageType_2DMS;
+            lm.msMode = DkMsMode_4x;
+            lm.format = DkImageFormat_RGBA8_Unorm;
+            lm.flags = DkImageFlags_UsageRender | DkImageFlags_Usage2DEngine | DkImageFlags_HwCompression;
+            DkImageLayout ccl;
+            dkImageLayoutInitialize(&ccl, &lm);
+            uint32_t sz = (uint32_t)dkImageLayoutGetSize(&ccl);
+            msc_heap = heap_new(sz + 0x20000, DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image);
+            if (msc_heap) { dkImageInitialize(&ms_color_c, &ccl, msc_heap->mb, 0); ms_comp_now = dkgl_ms_comp; LOG("MSAA 4x: compressed colour too, %u bytes\n", sz); }
+            lm.type = DkImageType_2D; lm.msMode = DkMsMode_1x;
+        }
+        if (!msc_heap) dkgl_ms_comp = 0;
     }
+    start_step("swapchain");
     DkSwapchainMaker sm;
     dkSwapchainMakerDefaults(&sm, dev, native_window, imgs, NSWAP);
     swapchain = dkSwapchainCreate(&sm);
+    start_step("command memory");
     /* command buffer with 32 MB of 1 MB chunks to start with */
     heap *ch = heap_new(32 * CHUNK, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
     nchunks = 32;
@@ -708,6 +815,7 @@ int dkgl_init(void *native_window, int w, int h, const char *shader_dir) {
     st.depth_write = 1; st.unpack_align = 4;
     st.vp[2] = st.sc[2] = w; st.vp[3] = st.sc[3] = h;
     load_programs(shader_dir);
+    if (dkgl_mod_shaders) load_programs(dkgl_mod_shaders);
     mark_all_dirty();
     bind_desc_sets();
     /* descriptor 0: 1x1 white, for samplers whose unit has no texture */
@@ -777,6 +885,7 @@ void dkgl_shutdown(void) {
     if (code_heap) dkMemBlockDestroy(code_heap->mb);
     dkSwapchainDestroy(swapchain); swapchain = NULL;
     dkMemBlockDestroy(fb_heap->mb);
+    if (msc_heap) { dkMemBlockDestroy(msc_heap->mb); free(msc_heap->fr); free(msc_heap); msc_heap = NULL; ms_comp_now = 0; }
     if (ms_heap) { dkMemBlockDestroy(ms_heap->mb); free(ms_heap->fr); free(ms_heap); ms_heap = NULL; ms_on = 0; }
     dkDeviceDestroy(dev); dev = NULL;
     LOG("deko3d shut down\n");
@@ -893,7 +1002,7 @@ static void tex_make(tex *t, DkImageFormat fmt, int w, int h, int rt) {
     uint32_t sz = (uint32_t)dkImageLayoutGetSize(&t->layout), al = dkImageLayoutGetAlignment(&t->layout);
     /* tex_pad (dkgl.cfg): a free guard after each texture; the console's dust textures (32x32/64x64 BC, made one
      * after another) read garbage at level 0 only, the start of their memory, as if the one before ran past its end */
-    if (!alloc_in(&img_heaps, 128 << 20, DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image, sz + (uint32_t)opt_tex_pad, al, &t->mem)) {
+    if (!alloc_in(&img_heaps, 32 << 20, DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image, sz + (uint32_t)opt_tex_pad, al, &t->mem)) {
         LOG("texture %dx%d: out of memory\n", w, h);
         return;
     }
@@ -1086,11 +1195,24 @@ void dkgl_CompressedTexImage2D(GLenum target, GLint level, GLenum ifmt, GLsizei 
     tex *t = cur_tex();
     if (!t) return;
     DkImageFormat df = ifmt == 0x83F0 ? DkImageFormat_RGB_BC1 : ifmt == 0x83F1 ? DkImageFormat_RGBA_BC1 : ifmt == 0x83F2 ? DkImageFormat_RGBA_BC2 : DkImageFormat_RGBA_BC3;
-    if (level == 0 && (!t->has_img || t->w != w || t->h != h || t->fmt != df)) { tex_make(t, df, w, h, 0); t->bad_level = 0; }
+    /* A texture that is not whole blocks at its top (750x750: the arena wall stone_wall_5 of TexturesHD at half
+     * detail; 1024x613, 570x770 in mods) gets an image rounded up to whole blocks. The blocks are the same ones, the
+     * picture is stretched by at most 3 pixels in its width; it used to be left out and was drawn black (12-23). */
+    int level0 = level == 0;
+    if (level0) {
+        if (w > 4) w = (w + 3) & ~3;
+        if (h > 4) h = (h + 3) & ~3;
+        if (!t->has_img || t->w != w || t->h != h || t->fmt != df) { tex_make(t, df, w, h, 0); t->bad_level = 0; }
+    } else if (t->has_img && level < t->levels) {      /* the level's size in the image */
+        w = t->w >> level ? t->w >> level : 1;
+        h = t->h >> level ? t->h >> level : 1;
+    }
     /* a level wider or taller than one block but not whole blocks (7x4): the copy would run past the level
-     * (it took the GPU down); leave it and everything below out of the view */
-    if ((w > 4 && w % 4) || (h > 4 && h % 4)) {
+     * (it took the GPU down); leave it and everything below out of the view. The same for data of another size */
+    uint32_t want = (uint32_t)((w + 3) / 4) * (uint32_t)((h + 3) / 4) * (df == DkImageFormat_RGB_BC1 || df == DkImageFormat_RGBA_BC1 ? 8u : 16u);
+    if ((w > 4 && w % 4) || (h > 4 && h % 4) || (uint32_t)n < want) {
         st_skipped++;
+        if (level0) LOG("texture %dx%d: %d bytes of %u for its top level, not used\n", w, h, (int)n, want);
         if (!t->bad_level || level < t->bad_level) { t->bad_level = level; t->view_dirty = 1; }
         return;
     }
@@ -1314,7 +1436,7 @@ void dkgl_RenderbufferStorage(GLenum t, GLenum fmt, GLsizei w, GLsizei h) {
     lm.flags = DkImageFlags_UsageRender | DkImageFlags_HwCompression;
     lm.dimensions[0] = (uint32_t)w; lm.dimensions[1] = (uint32_t)h;
     dkImageLayoutInitialize(&r->layout, &lm);
-    if (!alloc_in(&rb_heaps, 128 << 20, DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image, (uint32_t)dkImageLayoutGetSize(&r->layout),
+    if (!alloc_in(&rb_heaps, 16 << 20, DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image, (uint32_t)dkImageLayoutGetSize(&r->layout),
                   dkImageLayoutGetAlignment(&r->layout), &r->mem)) return;
     dkImageInitialize(&r->img, &r->layout, r->mem.h->mb, r->mem.off);
     r->has_img = 1; r->w = w; r->h = h;
@@ -1385,7 +1507,7 @@ static int target(DkImageView *cv, DkImageView *dv, int *has_depth, int *w, int 
          * swap: acquired there (the acquire talks to the display service - 12-10 diagnostics: 4.7% of the render
          * thread's first phase, which the logic thread waits for) */
         if (swap_slot < 0 && !ms_on) swap_slot = acquire_image();
-        dkImageViewDefaults(cv, ms_on ? &ms_color : &swap_img[swap_slot]);
+        dkImageViewDefaults(cv, ms_on ? MS_COLOR : &swap_img[swap_slot]);
         dkImageViewDefaults(dv, ms_on ? &ms_depth : &depth_img);
         *has_depth = 1; *w = win_w; *h = win_h;
         return 0;
@@ -1444,7 +1566,7 @@ static void bind_target(void) {
 static void ms_resolve(void) {
     if (!ms_on || swap_slot < 0) return;
     DkImageView src, mid, dst;
-    dkImageViewDefaults(&src, &ms_color);
+    dkImageViewDefaults(&src, MS_COLOR);
     dkImageViewDefaults(&mid, &ms_resolved);
     dkImageViewDefaults(&dst, &swap_img[swap_slot]);
     dkCmdBufBarrier(cmd, DkBarrier_Fragments, DkInvalidateFlags_Image);
@@ -1530,7 +1652,15 @@ static int vtx_format(GLint size, GLenum type, GLboolean norm, DkVtxAttribSize *
     return 0;
 }
 
+#ifdef DKGL_MOCK
+/* host stress runs: no drawing while the file $WN_NODRAW exists (the checker looks at every draw: a battle of 500 is 1 fps) */
+#include <unistd.h>
+static int no_draw(void) { static int n, o; if (n++ % 256 == 0) { const char *f = getenv("WN_NODRAW"); o = f && !access(f, F_OK); } return o; }
+#endif
 static int prepare_draw(void) {
+#ifdef DKGL_MOCK
+    if (no_draw()) return 0;
+#endif
     prog *g = cur_prog();
     if (!g) return 0;
     flush_state();
@@ -1718,12 +1848,56 @@ static void cursor_init(const char *dir) {
 /* window coordinates, top-left origin */
 void dkgl_set_cursor(int x, int y, int show) { cursor_x = x; cursor_y = y; cursor_on = show; }
 static void bind_target(void);
+/* the frames per second in the corner (launcher, "FPS counter"): counted over half a second, 5x7 letters on a dark plate */
+static int quad(float *v, int n, float x0, float y0, float x1, float y1, float r, float g, float b) {
+    const float q[6][2] = {{x0, y0}, {x1, y0}, {x1, y1}, {x0, y0}, {x1, y1}, {x0, y1}};
+    for (int c = 0; c < 6; c++) {
+        float *o = &v[n++ * 5];
+        o[0] = q[c][0] / (float)win_w * 2 - 1; o[1] = 1 - q[c][1] / (float)win_h * 2; o[2] = r; o[3] = g; o[4] = b;
+    }
+    return n;
+}
+static uint64_t mono_ns(void);
+static int fps_quads(float *v, int n) {
+    static const uint8_t glyph[13][7] = {      /* 0-9 F P S, a row per byte, the left column is bit 4 */
+        {14, 17, 19, 21, 25, 17, 14}, {4, 12, 4, 4, 4, 4, 14}, {14, 17, 1, 2, 4, 8, 31}, {31, 2, 4, 2, 1, 17, 14}, {2, 6, 10, 18, 31, 2, 2},
+        {31, 16, 30, 1, 1, 17, 14}, {6, 8, 16, 30, 17, 17, 14}, {31, 1, 2, 4, 8, 8, 8}, {14, 17, 17, 14, 17, 17, 14}, {14, 17, 17, 15, 1, 2, 12},
+        {31, 16, 16, 30, 16, 16, 16}, {30, 17, 17, 30, 16, 16, 16}, {15, 16, 16, 14, 1, 1, 30}};
+    static uint64_t since; static int frames_, shown = -1;
+    uint64_t t = mono_ns();
+    frames_++;
+    if (!since) { since = t; frames_ = 0; }
+    if (t - since >= 500000000ull) { shown = (int)((double)frames_ * 1e9 / (double)(t - since) + 0.5); since = t; frames_ = 0; }
+    if (shown < 0) return n;
+    int g[8], k = 0, f = shown > 999 ? 999 : shown;
+    if (f >= 100) g[k++] = f / 100;
+    if (f >= 10) g[k++] = f / 10 % 10;
+    g[k++] = f % 10; g[k++] = -1; g[k++] = 10; g[k++] = 11; g[k++] = 12;
+    const float u = (float)win_h / 720.0f * 2.0f, x0 = 6 * u, y0 = 5 * u;
+    n = quad(v, n, x0 - 3 * u, y0 - 3 * u, x0 + (float)(k * 6 - 3) * u + 2 * u, y0 + 10 * u, 0.05f, 0.05f, 0.05f);
+    float x = x0, cr = f >= 30 ? 0.55f : 1.0f, cg = f >= 20 ? 0.95f : 0.45f, cb = f >= 30 ? 0.55f : 0.3f;      /* green, yellow, red */
+    for (int i = 0; i < k; i++) {
+        if (g[i] < 0) { x += 3 * u; continue; }
+        for (int row = 0; row < 7; row++)
+            for (int c = 0; c < 5; c++) {
+                int e = c;
+                while (e < 5 && glyph[g[i]][row] >> (4 - e) & 1) e++;
+                if (e > c) { n = quad(v, n, x + (float)c * u, y0 + (float)row * u, x + (float)e * u, y0 + (float)(row + 1) * u, cr, cg, cb); c = e; }
+            }
+        x += 6 * u;
+    }
+    return n;
+}
 static void cursor_draw(void) {
-    if (!cursor_on || !cursor_ok) return;
+    extern int ctl_show_fps(void) __attribute__((weak));
+    int fps = ctl_show_fps && ctl_show_fps();
+    if ((!cursor_on && !fps) || !cursor_ok) return;
+    static float v[(32 * 32 + 160) * 6 * 5];
+    int n = 0;
+    if (fps) n = fps_quads(v, n);
+    if (!cursor_on) goto draw;
     static int first = 1;
     if (first) { LOG("cursor shown at %d,%d\n", cursor_x, cursor_y); first = 0; }
-    static float v[32 * 32 * 6 * 5];
-    int n = 0;
     extern const uint8_t *wnx_cursor_image(int *w, int *h, int *hx, int *hy) __attribute__((weak));
     int iw = 0, ih = 0, hx = 0, hy = 0;
     const uint8_t *img = wnx_cursor_image ? wnx_cursor_image(&iw, &ih, &hx, &hy) : NULL;
@@ -1753,6 +1927,7 @@ static void cursor_draw(void) {
             }
         }
     }
+draw:;
     alloc_t a;
     uint32_t bytes = (uint32_t)(n * 5 * sizeof(float));
     if (!n || !alloc_in(&buf_heaps, 64 << 20, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached, bytes, 256, &a)) return;
@@ -1929,7 +2104,7 @@ static void acquire_next(void) {
 
 static int cap_state;     /* the tour's capture (below) */
 static uint64_t mono_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec; }
-/* load_novsync's watchdog: no frame for 10 s -> the state into the log and the game ends (the tour then has data
+/* load_novsync's watchdog: no frame for 60 s (a big mod's loading may take long in one frame) -> the state into the log and the game ends (the tour then has data
  * instead of a console stuck on a loading screen) */
 static uint64_t wd_last_ns;
 static int wd_started;
@@ -1939,8 +2114,8 @@ static void *watchdog(void *p) {
         struct timespec d = {1, 0};
         nanosleep(&d, NULL);
         uint64_t last = __atomic_load_n(&wd_last_ns, __ATOMIC_RELAXED);
-        if (last && mono_ns() - last > 10000000000ull) {
-            LOG("watchdog: no frame for 10 s: frame %llu, done %llu, acquire want %d have %d, fences used %d %d %d, swap slot %d\n",
+        if (last && mono_ns() - last > 60000000000ull) {
+            LOG("watchdog: no frame for 60 s: frame %llu, done %llu, acquire want %d have %d, fences used %d %d %d, swap slot %d\n",
                 (unsigned long long)seq, (unsigned long long)done_seq, aq.want, aq.have,
                 fence_used[0], NFRAMES > 1 ? fence_used[1] : -1, NFRAMES > 2 ? fence_used[2] : -1, swap_slot);
             fflush(NULL);
@@ -2012,6 +2187,7 @@ void dkgl_swap(void) {
     fence_used[slot] = 1;
     swap_slot = -1;
     seq++;
+    if (msc_heap && ms_comp_now != dkgl_ms_comp) { ms_comp_now = dkgl_ms_comp; gpu.rt = 1; }
     if (opt_sync) {
         dkQueueWaitIdle(q);
         for (int i = 0; i < NFRAMES; i++) fence_used[i] = 0;
@@ -2032,10 +2208,28 @@ void dkgl_swap(void) {
 }
 
 /* the tour's screenshots (wn_nx_tour.c "cap"): the presented image of the next frame into a PAM file (RGBA, rows
- * top first), written on the render thread after its frame was submitted */
+ * top first). The render thread only copies it out of the GPU's memory; a thread of its own writes the file (written
+ * from here, 1 KB at a time out of uncached memory, every picture stopped the game for 4 s on the console, 12-28) */
 static char cap_path[256];
 static alloc_t cap_a;
-static int cap_state;     /* 1 requested, 2 copy recorded */
+static int cap_state;     /* 1 requested, 2 copy recorded, 3 being written */
+int dkgl_capture_busy(void) { return __atomic_load_n(&cap_state, __ATOMIC_ACQUIRE) != 0; }
+typedef struct { char path[256]; uint8_t *px; size_t n; int w, h; } cap_job;
+static void *cap_writer(void *p) {
+    cap_job *j = p;
+    FILE *f = fopen(j->path, "wb");
+    int ok = 0;
+    if (f) {
+        setvbuf(f, NULL, _IOFBF, 256 << 10);
+        fprintf(f, "P7\nWIDTH %d\nHEIGHT %d\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n", j->w, j->h);
+        ok = fwrite(j->px, 1, j->n, f) == j->n;
+        ok = !fclose(f) && ok;
+    }
+    LOG("%s %s\n", ok ? "captured" : "capture FAILED", j->path);
+    free(j->px); free(j);
+    __atomic_store_n(&cap_state, 0, __ATOMIC_RELEASE);
+    return NULL;
+}
 void dkgl_capture(const char *path) { if (!cap_state) { snprintf(cap_path, sizeof cap_path, "%s", path); cap_state = 1; } }
 static void capture_frame(void) {
     if (cap_state != 1 || swap_slot < 0) return;
@@ -2052,15 +2246,16 @@ static void capture_frame(void) {
 static void capture_write(void) {
     if (cap_state != 2) return;
     dkQueueWaitIdle(q);
-    FILE *f = fopen(cap_path, "wb");
-    if (f) {
-        fprintf(f, "P7\nWIDTH %d\nHEIGHT %d\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n", win_w, win_h);
-        fwrite(cap_a.h->cpu + cap_a.off, 1, (size_t)win_w * win_h * 4, f);
-        fclose(f);
-    }
-    LOG("captured %s\n", cap_path);
+    cap_job *j = calloc(1, sizeof *j);
+    size_t n = (size_t)win_w * win_h * 4;
+    if (j && (j->px = malloc(n))) memcpy(j->px, cap_a.h->cpu + cap_a.off, n);
     span_free(cap_a.h, cap_a.off, cap_a.size);
-    cap_state = 0;
+    pthread_t t;
+    if (!j || !j->px) { free(j); LOG("capture: no memory\n"); __atomic_store_n(&cap_state, 0, __ATOMIC_RELEASE); return; }
+    snprintf(j->path, sizeof j->path, "%s", cap_path); j->n = n; j->w = win_w; j->h = win_h;
+    __atomic_store_n(&cap_state, 3, __ATOMIC_RELEASE);
+    if (pthread_create(&t, NULL, cap_writer, j)) cap_writer(j);
+    else pthread_detach(t);
 }
 
 /* glReadPixels of the default framebuffer (RGB/RGBA bytes), for the trace replayer */

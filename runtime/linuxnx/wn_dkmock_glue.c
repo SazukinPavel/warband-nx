@@ -17,6 +17,8 @@ void wnx_SDL_DestroyWindow(SDL_Window *w) { SDL_DestroyWindow(w); }
 SDL_GLContext wnx_SDL_GL_CreateContext(SDL_Window *w) {
     (void)w;
     char dir[512];
+    extern const char *dkgl_mod_shaders;
+    dkgl_mod_shaders = getenv("WN_DKSHADERS_MOD");
     const char *d = getenv("WN_DKSHADERS");
     if (!d) { snprintf(dir, sizeof dir, "%s/warband-nx-out/dkshaders", getenv("HOME")); d = dir; }
     if (!dkgl_init((void *)1, win_w, win_h, d)) return NULL;

@@ -87,6 +87,19 @@ static inline void heap_add(struct _reent *r, void *p, int sign) {
     int64_t v = __atomic_add_fetch(&wnx_heap_live, sign * (int64_t)usable(r, p), __ATOMIC_RELAXED);
     if (sign > 0 && v > wnx_heap_peak) wnx_heap_peak = v;
 }
+/* An allocation failed: the file cache (up to 384 MB) gives its memory back and the allocation is tried again, instead of
+ * the game going on with NULL (big mods in big battles come within ~250 MB of the console's 3.2 GB, 12-23). */
+size_t fc_drop(void) __attribute__((weak));
+static int out_of_memory(size_t n) {
+    static __thread int in;
+    if (in || !fc_drop) return 0;
+    in = 1;
+    size_t gave = fc_drop();
+    static int said;
+    if (said++ < 20) fprintf(stderr, "[wn] out of memory for %zu KB: the file cache gave back %zu MB\n", n >> 10, gave >> 20);
+    in = 0;
+    return gave > 0;
+}
 void *__wrap__malloc_r(struct _reent *r, size_t n) {
     if (wnx_diag) { ADD(mallocs, 1); ADD(malloc_bytes, n); }
     if (!heap_depth) {
@@ -96,6 +109,7 @@ void *__wrap__malloc_r(struct _reent *r, size_t n) {
     }
     heap_depth++;
     void *p = __real__malloc_r(r, n);
+    if (!p && n && out_of_memory(n)) p = __real__malloc_r(r, n);
     heap_depth--;
     if (wnx_heap_count) heap_add(r, p, 1);
     return p;
@@ -108,6 +122,7 @@ void *__wrap__calloc_r(struct _reent *r, size_t a, size_t b) {
     }
     heap_depth++;
     void *p = __real__calloc_r(r, a, b);
+    if (!p && a && b && out_of_memory(a * b)) p = __real__calloc_r(r, a, b);
     heap_depth--;
     if (wnx_heap_count) heap_add(r, p, 1);
     return p;
@@ -127,6 +142,7 @@ void *__wrap__realloc_r(struct _reent *r, void *p, size_t n) {
     if (wnx_heap_count) heap_add(r, p, -1);
     heap_depth++;
     void *q = __real__realloc_r(r, p, n);
+    if (!q && n && out_of_memory(n)) q = __real__realloc_r(r, p, n);
     heap_depth--;
     if (wnx_heap_count) heap_add(r, q ? q : p, 1);
     return q;
@@ -144,6 +160,7 @@ void *__wrap__memalign_r(struct _reent *r, size_t al, size_t n) {
     if (!heap_depth) newlib_note(n, al);
     heap_depth++;
     void *p = __real__memalign_r(r, al, n);
+    if (!p && n && out_of_memory(n)) p = __real__memalign_r(r, al, n);
     heap_depth--;
     if (wnx_heap_count) heap_add(r, p, 1);
     return p;

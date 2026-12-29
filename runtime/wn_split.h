@@ -22,3 +22,20 @@
 #define WN_SPLIT_f_ec4da0 ~, _body      /* directx_thread_step */
 #define WN_SPLIT_f_ec8ab0 ~, _body      /* CMyD3DApplication::FrameMove */
 #define WN_SPLIT_f_dcfed0 ~, _body      /* rglWindow_manager::display */
+#define WN_SPLIT_f_102b050 ~, _body      /* Operation::run */
+#define WN_SPLIT_f_1054aa0 ~, _body      /* Statement_block::run_aux */
+#define WN_SPLIT_f_eb9ce0 ~, _body      /* rglCritical_section::is_hold */
+#define WN_SPLIT_f_102a820 ~, _body      /* Statement_block::do_end_try */
+#define WN_SPLIT_f_e1a930 ~, _body      /* rglSkeleton::setup_frames_dynamic */
+#define WN_SPLIT_f_107fa60 ~, _body      /* Agent::is_friend */
+#define WN_SPLIT_f_107fc40 ~, _body      /* Agent::test_agent */
+#define WN_SPLIT_f_1089060 ~, _body      /* Agent::ai_target_clear */
+#define WN_SPLIT_f_10888a0 ~, _body      /* Agent::get_shoot_speed */
+#define WN_SPLIT_f_107ff60 ~, _body      /* Agent::enemies_sighted */
+#define WN_SPLIT_f_1080380 ~, _body      /* Agent alarm check */
+#define WN_SPLIT_f_f2ccf0 ~, _body      /* std::_Deque_base<int>::_M_initialize_map */
+#define WN_SPLIT_f_ffc750 ~, _body      /* Mission::setup_battle_scene */
+#define WN_SPLIT_f_105c580 ~, _body      /* Mission::compute_normalized_count */
+#define WN_SPLIT_f_105c6f0 ~, _body      /* Mission::add_reinforcements */
+#define WN_SPLIT_f_f03080 ~, _body      /* Options_window::update_battle_size */
+#define WN_SPLIT_f_10ef220 ~, _body      /* nv_dds::CDDSImage::flip (wn_dds_flip.c) */

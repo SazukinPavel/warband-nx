@@ -19,8 +19,8 @@
 #                 switch/warband/bench_dk.cfg with "armies=60,100;warmup=10;seconds=40" on the card, start the game
 #                 once, then copy sdmc:/switch/warband/pgo/ back and use it with --pgo-use
 #
-# Steps (each is skipped when its output is already there; delete <out>/work/<step>.done to redo one):
-#   1 lift     mb_warband_linux -> C (lifter/), plus the fill_buffers hook (tools/par/fbpar.py)
+# Steps (each is skipped while its output is there and its sources are the same; delete <out>/work/<step>.done to redo one):
+#   1 lift     mb_warband_linux -> C (lifter/), plus the edits of tools/par/ (several cores, data fetched ahead)
 #   2 uam      deko3d's shader compiler on Mesa 20.1's code generator (tools/uam)
 #   3 shaders  GLShadersOptimized -> GLSL 4.50 -> DKSH (tools/dk/game_programs.py, tools/dk/glsl2dk.py)
 #   4 packs    dataz.pack (textures, models, sounds), dksh.pack, glsl.pack (tools/nxpackz.py, tools/nxpack.py)
@@ -68,14 +68,24 @@ U="$(id -u):$(id -g)"
 MOUNTS=(-v "$ROOT:$ROOT:ro" -v "$OUT:$OUT" -v "$GAME:$GAME:ro")
 tools() { docker run --rm -u "$U" -e HOME=/tmp "${MOUNTS[@]}" -w "$ROOT" warband-nx-tools bash -c "$1"; }
 dkp() { docker run --rm -u "$U" -e HOME=/tmp "${MOUNTS[@]}" -w "$ROOT" "$DKP_IMAGE" bash -c "$1"; }
-done_() { [ -f "$W/$1.done" ]; }
-mark() { touch "$W/$1.done"; }
+# a step is skipped while its output was made from the same sources and options: after "git pull" what changed is made again
+sum_of() {
+    case $1 in
+        lift) cat "$ROOT"/lifter/*.py "$ROOT"/tools/par/*.py "$ROOT"/build.sh ;;
+        uam) cat "$ROOT"/tools/uam/* "$ROOT"/tools/docker/Dockerfile ;;
+        shaders) sum_of uam; cat "$ROOT"/tools/dk/*.py "$ROOT"/tools/dk/cursor/* ;;
+        packs) sum_of shaders; cat "$ROOT"/tools/nxpack.py "$ROOT"/tools/nxpackz.py "$ROOT"/tools/pack/packorder.txt; echo "hd $HD" ;;
+    esac | sha256sum | cut -d' ' -f1
+}
+done_() { [ -f "$W/$1.done" ] && [ "$(cat "$W/$1.done")" = "$(sum_of "$1")" ]; }
+mark() { sum_of "$1" > "$W/$1.done"; }
 
 # ---------------------------------------------------------------- 1 lift
 if ! done_ lift; then
     log "1/6 lift mb_warband_linux -> $W/gen"
     rm -rf "$W/gen"
-    tools "python3 lifter/lift.py '$GAME/mb_warband_linux' '$W' && python3 tools/par/fbpar.py '$W/gen'"
+    tools "python3 lifter/lift.py '$GAME/mb_warband_linux' '$W' && python3 tools/par/fbpar.py '$W/gen' &&
+           python3 tools/par/scenetick.py '$W/gen' && python3 tools/par/sforward.py '$W/gen' dfb900 e15690 && python3 tools/par/skelahead.py '$W/gen'"
     mark lift
 fi
 
@@ -131,6 +141,7 @@ fi
 # ---------------------------------------------------------------- 6 sd
 log "6/6 $OUT/sd"
 SD=$OUT/sd; G=$SD/switch/warband
+MODS=$(cd "$G/Modules" 2>/dev/null && ls -d */module.ini 2>/dev/null | sed 's|/module.ini||' | grep -vix native | tr '\n' ' ') || true
 rm -rf "$SD"; mkdir -p "$G/dkshaders"
 cp "$DKNRO" "$SD/switch/warband_dk.nro"
 [ $MESA = 1 ] && cp "$W/nx/warband.nro" "$SD/switch/warband.nro"
@@ -145,3 +156,5 @@ cp "$W/dkshaders/programs.bin" "$G/dkshaders/"
 du -sh "$SD" | sed 's/^/card: /'
 ls -l "$SD/switch/"*.nro
 echo "done: copy the contents of $SD to the root of the SD card (switch/warband_dk.nro, switch/warband/)"
+[ -z "${MODS// /}" ] || echo "the mods prepared before are not in the new $SD: run mod.sh again for: $MODS"
+echo "next: a mod, for example ./mod.sh <the mod's folder> Pendor (docs/BUILDING.md, section 7)"

@@ -9,10 +9,14 @@
  *   dataz.pack data.pack with the files zstd-compressed (tools/nxpackz.py, 275 MB): taken instead of data.pack when on
  *              the card; a compressed file is unpacked whole at its open, on three cores (unpack() below). It reads
  *              half the bytes from the card (~55 MB/s), the start read ~500 MB.
+ *   Modules/<mod>/mod.pack  (tools/nxmodpack.py) the same for a mod's own Textures, Resource and Sounds, optional: a mod's
+ *              start opened ~2000 textures twice in a folder of 2000 files, one a frame, ~16 ms each (Pendor, 12-23).
+ *              Not used when the mod's module.ini is not the one it was made with (the mod was updated).
  * Pack: "WNPK", u32 count, u32 end of the table, count x {u32 offset, u32 size, u16 name length, name}, the files.
  * "WNPZ": the same with u32 stored size after the size (stored size != size: zstd frames, see unpack()).
  * Names are paths below the game folder in lower case; the game's path is brought to the same form (no "sdmc:",
  * no game folder, no "./" in front). */
+#define _GNU_SOURCE        /* strcasestr */
 #include <switch.h>
 #include <sys/iosupport.h>
 #include <sys/stat.h>
@@ -27,7 +31,7 @@
 
 typedef struct { char *name; uint32_t off, size, csize; } pent;     /* csize: stored size (zstd) when it differs from size */
 typedef struct {
-    const char *file, *exts[5];
+    const char *file, *exts[7];
     int in_memory;
     int state;              /* 0: not read yet, 1: ready, -1: none or bad */
     uint8_t *mem;           /* in_memory: the whole pack */
@@ -35,12 +39,15 @@ typedef struct {
     pent *ents;
     int nents;
     uint64_t size_on_card;  /* its size (the windows of read_at stop there) */
+    int ra_fd;              /* the read-ahead's own handle (0: not opened yet, -1: none) */
 } pack_t;
-#define NPACKS 3
+#define NPACKS 4
+#define MODPACK 3
 static pack_t packs[NPACKS] = {
     {"glsl.pack", {".glsl"}, 1, 0, NULL, -1, NULL, 0},
     {"data.pack", {".dds", ".brf", ".ogg", ".wav"}, 0, 0, NULL, -1, NULL, 0},
     {"dksh.pack", {".dksh"}, 1, 0, NULL, -1, NULL, 0},     /* the deko3d layer's compiled shaders (dkshaders/, 3.8 MB): 400 opens at the start, 0.8 s */
+    {"", {".dds", ".brf", ".ogg", ".wav", ".flac", ".mp3"}, 0, 0, NULL, -1, NULL, 0},     /* the mod's mod.pack: its file is known with the first path */
 };
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;     /* loading, and the shared position of data.pack */
 static int dev_added;
@@ -145,11 +152,19 @@ static void load(pack_t *pk) {
         if (z) { if (p + 14 > h[2]) { ok = 0; break; } memcpy(&e->csize, tab + p + 8, 4); p += 4; }
         memcpy(&l, tab + p + 8, 2);
         p += 10;
-        if (p + l > h[2] || !(e->name = strndup((const char *)tab + p, l)) || (uint64_t)e->off + e->csize > (uint64_t)st.st_size) ok = 0;
+        if (p + l > h[2] || !(e->name = strndup((const char *)tab + p, l)) || (l && tab[p] != ':' && (uint64_t)e->off + e->csize > (uint64_t)st.st_size)) ok = 0;
         p += l;
         pk->nents = (int)i + 1;
     }
     if (!pk->in_memory) free(tab);
+    if (ok && pk == &packs[MODPACK]) {      /* made for this version of the mod: its module.ini by size (an entry without data) */
+        char ini[200];
+        struct stat is;
+        uint32_t want = 0;
+        snprintf(ini, sizeof ini, "%s%.*smodule.ini", WN_NX_GAMEDIR, (int)(strlen(pk->file) - 8), pk->file);
+        for (int i = 0; i < pk->nents; i++) if (!strcmp(pk->ents[i].name, ":module.ini")) want = pk->ents[i].size;
+        if (stat(ini, &is) || (uint32_t)is.st_size != want) { ok = 0; fprintf(stderr, "[wn] %s: made for another version of the mod\n", pk->file); }
+    }
     if (ok) {
         qsort(pk->ents, (size_t)pk->nents, sizeof *pk->ents, by_name);
         pk->state = 1;
@@ -187,7 +202,7 @@ _off_t __real__lseek_r(struct _reent *r, int fd, _off_t off, int whence);
  * each. With the pack laid out in the order the game opens its files (tools/nxpackz.py --order) one card read serves
  * the next ~10-20 files. A read bigger than a window goes to the card directly. Same bytes either way. */
 #define WINSZ (2u << 20)
-static struct { uint8_t *mem; uint32_t off, len; uint64_t used; } win[2];
+static struct { uint8_t *mem; uint32_t off, len; uint64_t used; pack_t *pk; } win[2];
 static uint64_t win_clock;
 struct wnx_pack_stats { uint64_t card_reads, card_bytes, reads, from_window; } wnx_pack_stats;
 static int card_read(struct _reent *r, pack_t *pk, uint32_t off, void *buf, size_t n) {
@@ -206,35 +221,36 @@ static int card_read(struct _reent *r, pack_t *pk, uint32_t off, void *buf, size
  * memory, while the game unpacks and uses the ones before. A read that finds its bytes there copies them; one
  * whose window is being read waits for it; anything else reads the card as before. Same bytes either way. */
 #define RA_N 12
-static struct { uint8_t *mem; uint32_t off, len; int state; } ra[RA_N];     /* state 0 empty, 1 reading, 2 ready */
+static struct { uint8_t *mem; uint32_t off, len; int state; pack_t *pk; } ra[RA_N];     /* state 0 empty, 1 reading, 2 ready */
 static pthread_cond_t ra_cv = PTHREAD_COND_INITIALIZER, ra_done = PTHREAD_COND_INITIALIZER;
 static uint32_t ra_next;          /* the end of the last read: read ahead from here */
-static int ra_on = -1, ra_fd = -1;
-static pack_t *ra_pk;
+static int ra_on = -1;
+static pack_t *ra_pk;            /* the pack read ahead: data(z).pack or the mod's, the one the game streams from */
 struct wnx_pack_ra { uint64_t hits, waits, chunks; } wnx_pack_ra;
 static void *ra_thread(void *p) {
     (void)p;
     pthread_mutex_lock(&mu);
     for (;;) {
         /* the first window of [base, base + RA_N windows) that is neither there nor being read */
+        pack_t *pk = ra_pk;
         uint32_t base = ra_next / WINSZ * WINSZ, want = 0;
         int have_want = 0;
         for (int k = 0; k < RA_N && !have_want; k++) {
             uint64_t o = (uint64_t)base + (uint64_t)k * WINSZ;
-            if (o >= ra_pk->size_on_card) break;
+            if (o >= pk->size_on_card || pk->ra_fd < 0) break;
             int there = 0;
-            for (int i = 0; i < RA_N; i++) if (ra[i].state && ra[i].off == (uint32_t)o) there = 1;
+            for (int i = 0; i < RA_N; i++) if (ra[i].state && ra[i].pk == pk && ra[i].off == (uint32_t)o) there = 1;
             if (!there) { want = (uint32_t)o; have_want = 1; }
         }
         int slot = -1;
         if (have_want)      /* a free slot, or one before base (used already) */
-            for (int i = 0; i < RA_N && slot < 0; i++) if (!ra[i].state || (ra[i].state == 2 && ra[i].off + ra[i].len <= base)) slot = i;
+            for (int i = 0; i < RA_N && slot < 0; i++) if (!ra[i].state || (ra[i].state == 2 && (ra[i].pk != pk || ra[i].off + ra[i].len <= base))) slot = i;
         if (!have_want || slot < 0) { pthread_cond_wait(&ra_cv, &mu); continue; }
         if (!ra[slot].mem && !(ra[slot].mem = malloc(WINSZ))) { ra_on = 0; break; }
-        uint32_t len = ra_pk->size_on_card - want < WINSZ ? (uint32_t)(ra_pk->size_on_card - want) : WINSZ;
-        ra[slot].state = 1; ra[slot].off = want; ra[slot].len = len;
+        uint32_t len = pk->size_on_card - want < WINSZ ? (uint32_t)(pk->size_on_card - want) : WINSZ;
+        ra[slot].state = 1; ra[slot].pk = pk; ra[slot].off = want; ra[slot].len = len;
         pthread_mutex_unlock(&mu);
-        int ok = lseek(ra_fd, (off_t)want, SEEK_SET) == (off_t)want && read_full(ra_fd, ra[slot].mem, len);
+        int ok = lseek(pk->ra_fd, (off_t)want, SEEK_SET) == (off_t)want && read_full(pk->ra_fd, ra[slot].mem, len);
         pthread_mutex_lock(&mu);
         ra[slot].state = ok ? 2 : 0;
         if (ok) wnx_pack_ra.chunks++;
@@ -243,22 +259,31 @@ static void *ra_thread(void *p) {
     pthread_mutex_unlock(&mu);
     return NULL;
 }
+/* under mu: the read-ahead turned to this pack, from here */
+static int ra_turn(pack_t *pk, uint32_t next) {
+    if (!pk->ra_fd) {
+        char path[200];
+        snprintf(path, sizeof path, "%s%s", WN_NX_GAMEDIR, pk->file);
+        pk->ra_fd = open(path, O_RDONLY);
+    }
+    if (pk->ra_fd < 0) return 0;
+    ra_pk = pk; ra_next = next;
+    pthread_cond_signal(&ra_cv);
+    return 1;
+}
 /* under mu: the bytes from the read-ahead windows (1), after waiting for one being read; 0: not there */
 static int ra_take(pack_t *pk, uint32_t off, void *buf, size_t n) {
     if (ra_on < 0) {     /* the first read: start it */
         ra_on = 0;
-        char path[128];
-        snprintf(path, sizeof path, "%s%s", WN_NX_GAMEDIR, pk->file);
-        ra_fd = open(path, O_RDONLY);
         pthread_t t;
-        if (ra_fd >= 0 && pthread_create(&t, NULL, ra_thread, NULL) == 0) { pthread_detach(t); ra_on = 1; ra_pk = pk; }
+        if (ra_turn(pk, off) && pthread_create(&t, NULL, ra_thread, NULL) == 0) { pthread_detach(t); ra_on = 1; }
         fprintf(stderr, "[wn] %s: reading ahead %s\n", pk->file, ra_on ? "on (12 windows of 2 MB)" : "off");
     }
     if (!ra_on || pk != ra_pk) return 0;
     for (;;) {
         int found = -1;
         for (int i = 0; i < RA_N; i++)
-            if (ra[i].state && off >= ra[i].off && (uint64_t)off + n <= (uint64_t)ra[i].off + ra[i].len) found = i;
+            if (ra[i].state && ra[i].pk == pk && off >= ra[i].off && (uint64_t)off + n <= (uint64_t)ra[i].off + ra[i].len) found = i;
         if (found < 0) return 0;
         if (ra[found].state == 1) { wnx_pack_ra.waits++; pthread_cond_wait(&ra_done, &mu); continue; }
         memcpy(buf, ra[found].mem + (off - ra[found].off), n);
@@ -275,7 +300,7 @@ static int ra_take_big(struct _reent *r, pack_t *pk, uint32_t off, void *buf, si
         uint32_t pos = off + (uint32_t)done;
         int found = -1;
         for (int i = 0; i < RA_N; i++)
-            if (ra[i].state && pos >= ra[i].off && pos < ra[i].off + ra[i].len) found = i;
+            if (ra[i].state && ra[i].pk == pk && pos >= ra[i].off && pos < ra[i].off + ra[i].len) found = i;
         if (found < 0) break;
         if (ra[found].state == 1) { wnx_pack_ra.waits++; pthread_cond_wait(&ra_done, &mu); continue; }
         size_t k = ra[found].off + ra[found].len - pos;
@@ -302,7 +327,11 @@ static __thread const char *rl_name;
 static __thread uint32_t rd_end;
 static uint32_t last_end;
 extern int wnx_prof_my_index(void);
+#ifdef __aarch64__
 static uint64_t rl_now_us(void) { uint64_t v; __asm__ volatile("mrs %0, cntpct_el0" : "=r"(v)); return v * 10 / 192; }
+#else
+static uint64_t rl_now_us(void) { return 0; }      /* the host test */
+#endif
 void wnx_pack_readlog(int on) {
     pthread_mutex_lock(&mu);
     if (on && !rl) rl = malloc(RL_N * sizeof *rl);
@@ -348,20 +377,26 @@ static int read_at_(struct _reent *r, pack_t *pk, uint32_t off, void *buf, size_
     else {
         int w = -1;
         for (int i = 0; i < 2; i++)
-            if (win[i].mem && off >= win[i].off && (uint64_t)off + n <= (uint64_t)win[i].off + win[i].len) w = i;
+            if (win[i].mem && win[i].pk == pk && off >= win[i].off && (uint64_t)off + n <= (uint64_t)win[i].off + win[i].len) w = i;
         if (w >= 0) wnx_pack_stats.from_window++;
         else {
             w = win[0].used <= win[1].used ? 0 : 1;
             if (!win[w].mem) win[w].mem = malloc(WINSZ);
             uint32_t len = pk->size_on_card - off < WINSZ ? (uint32_t)(pk->size_on_card - off) : WINSZ;
-            if (off != last_end && rd_end > off && rd_end - off < len)      /* a jump: only this file's bytes */
+            if ((off != last_end || pk != win[w].pk) && rd_end > off && rd_end - off < len)      /* a jump: only this file's bytes */
                 len = rd_end - off < n ? (uint32_t)n : rd_end - off;
             win[w].len = 0;
-            if (win[w].mem && len >= n && card_read(r, pk, off, win[w].mem, len)) { win[w].off = off; win[w].len = len; }
+            if (win[w].mem && len >= n && card_read(r, pk, off, win[w].mem, len)) { win[w].off = off; win[w].len = len; win[w].pk = pk; }
         }
         if (win[w].len) { memcpy(buf, win[w].mem + (off - win[w].off), n); win[w].used = ++win_clock; ok = 1; }
         else ok = card_read(r, pk, off, buf, n);      /* no memory for a window */
     }
+    static pack_t *last_pk;
+    static uint32_t last_file_end;
+    if (pk != last_pk) last_end = 0;
+    /* from the end of one file on to the next: the game streams from the other pack now */
+    else if (ra_on > 0 && pk != ra_pk && pk->size_on_card && off == last_end && off == last_file_end) ra_turn(pk, off + (uint32_t)n);
+    last_pk = pk; last_file_end = rd_end;
     int stream = off == last_end || (off >= ra_next && off - ra_next < 2 * WINSZ) || (off < ra_next && ra_next - off < 2 * WINSZ);
     last_end = off + (uint32_t)n;
     if (ra_on > 0 && pk == ra_pk && stream) { ra_next = off + (uint32_t)n; pthread_cond_signal(&ra_cv); }
@@ -516,6 +551,8 @@ void wnx_pack_order_flush(void) {      /* the tour's end */
     if (order_state == 1 && order_n) { if (write(order_fd, order_buf, (size_t)order_n) < 0) {} fsync(order_fd); order_n = 0; }
     pthread_mutex_unlock(&mu);
 }
+/* the file unpacked last, kept after its close: a mod's textures are opened twice in a row (looked at, then loaded) */
+static struct { pent *e; uint8_t *u; } last_u;
 static int pk_open(struct _reent *r, void *fs, const char *path, int flags, int mode) {
     (void)mode;
     unsigned i = (unsigned)(path[6] - '0');
@@ -526,6 +563,10 @@ static int pk_open(struct _reent *r, void *fs, const char *path, int flags, int 
     pfile *f = fs;
     f->pk = pk; f->e = e; f->pos = 0; f->buf = NULL;
     if (e->csize != e->size) {      /* compressed: read and unpacked whole now (the file cache reads these whole anyway) */
+        pthread_mutex_lock(&mu);
+        if (last_u.e == e) { f->buf = last_u.u; last_u.e = NULL; last_u.u = NULL; }
+        pthread_mutex_unlock(&mu);
+        if (f->buf) return 0;
         uint8_t *c = pk->in_memory ? NULL : malloc(e->csize ? e->csize : 1), *u = malloc(e->size ? e->size : 1);
         int ok = (c || pk->in_memory) && u && unpack(r, pk, e, c, u);
         free(c);
@@ -534,7 +575,19 @@ static int pk_open(struct _reent *r, void *fs, const char *path, int flags, int 
     }
     return 0;
 }
-static int pk_close(struct _reent *r, void *fd) { (void)r; pfile *f = fd; free(f->buf); f->buf = NULL; return 0; }
+static int pk_close(struct _reent *r, void *fd) {
+    (void)r;
+    pfile *f = fd;
+    uint8_t *old = f->buf;
+    if (f->buf && f->pk == &packs[MODPACK]) {
+        pthread_mutex_lock(&mu);
+        old = last_u.u; last_u.u = f->buf; last_u.e = f->e;
+        pthread_mutex_unlock(&mu);
+    }
+    free(old);
+    f->buf = NULL;
+    return 0;
+}
 static ssize_t pk_read(struct _reent *r, void *fd, char *buf, size_t n) {
     pfile *f = fd;
     size_t left = f->pos < f->e->size ? f->e->size - f->pos : 0;
@@ -569,18 +622,30 @@ static const devoptab_t dev = {
 /* 1: a pack holds this file - open <out> instead */
 int wnx_pack_path(const char *path, char *out, size_t n) {
     size_t l = strlen(path);
+    const char *mod = strcasestr(path, "Modules/");
+    int in_mod = mod && (mod == path || mod[-1] == '/') && strchr(mod + 8, '/') && strncasecmp(mod + 8, "Native/", 7);
     for (int i = 0; i < NPACKS; i++) {
         pack_t *pk = &packs[i];
         int ours = 0;
-        for (int x = 0; x < 5 && pk->exts[x]; x++) {
+        if ((i == MODPACK) != in_mod && !pk->in_memory) continue;      /* a mod's file: in its own pack only */
+        for (int x = 0; x < 7 && pk->exts[x]; x++) {
             size_t xl = strlen(pk->exts[x]);
             if (l > xl && !strcasecmp(path + l - xl, pk->exts[x])) ours = 1;
         }
         if (!ours) continue;
+        static int ready[NPACKS];      /* its table is read (or there is none): asked without mu, which is held while the card is read */
+        if (!__atomic_load_n(&ready[i], __ATOMIC_ACQUIRE)) {
         pthread_mutex_lock(&mu);
+        if (i == MODPACK && !pk->state) {
+            static char file[128];
+            snprintf(file, sizeof file, "%.*smod.pack", (int)(strchr(mod + 8, '/') + 1 - mod), mod);
+            pk->file = file;
+        }
         if (!pk->state) load(pk);
         if (pk->state == 1 && !dev_added) dev_added = AddDevice(&dev) >= 0 ? 1 : -1;
+        __atomic_store_n(&ready[i], 1, __ATOMIC_RELEASE);
         pthread_mutex_unlock(&mu);
+        }
         char k[200];
         if (pk->state != 1 || dev_added != 1 || !key_of(path, k, sizeof k)) return 0;
         if (!find(pk, k)) {

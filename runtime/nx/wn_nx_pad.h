@@ -40,4 +40,4 @@ enum { PAD_A, PAD_B, PAD_X, PAD_Y, PAD_UP, PAD_RIGHT, PAD_DOWN, PAD_LEFT, PAD_LB
 const char *pad_item_binding(int item);
 int pad_item_set(int item, const char *binding);
 int pad_save(const char *path, const char *title);
-extern float pad_mouse_scale;
+extern float pad_mouse_scale, pad_cursor_scale, pad_screen_h;

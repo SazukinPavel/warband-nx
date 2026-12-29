@@ -17,6 +17,7 @@
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <math.h>
 #include <string.h>
 #include "wn_nx_pad.h"
 
@@ -289,7 +290,9 @@ int pad_load_file(const char *path) {
 const char *pad_title(void) { return layout_title; }
 
 /* ---------------------------------------------------------------- running it */
-float pad_mouse_scale = 1.0f;     /* the setup screen's mouse speed */
+float pad_mouse_scale = 1.0f;     /* the setup screen's mouse speed: the camera in battle */
+float pad_cursor_scale = 1.0f;    /* the cursor's speed in menus and on the map */
+float pad_screen_h = 720.0f;
 typedef struct { uint8_t down; uint32_t t0; uint8_t long_fired; const input_binds *ib; int grp; } in_state;
 static in_state ist[SRC_N][I_NUM];
 static int cur_preset = -1, shift_on[SRC_N];
@@ -451,6 +454,29 @@ static float curve(float v, const group *g) {      /* dead zone, then |v|^(1 + c
     return v < 0 ? -r : r;
 }
 
+/* The cursor in menus and on the map. The stick as a mouse was made for the camera: each axis had a dead zone and a curve
+ * of its own (slanting moves bent towards the axes), a stick resting a little off its centre kept the cursor creeping,
+ * the raw readings shook it, and full speed crossed the screen in under a second. Here: one dead zone around the
+ * centre, wider to begin a move than to keep it; the readings smoothed over ~35 ms, stopping at once on letting go;
+ * a light push is slow, the direction is kept, and full speed is reached after a third of a second. */
+typedef struct { float x, y, held; int on; } cursor_st;
+static void cursor_step(cursor_st *c, float x, float y, float dt, float *dx, float *dy) {
+    float m = sqrtf(x * x + y * y);
+    *dx = *dy = 0;
+    if (m < (c->on ? 0.13f : 0.19f)) { memset(c, 0, sizeof *c); return; }
+    float a = 1.0f - expf(-dt / 0.035f);
+    if (!c->on) { c->on = 1; c->x = x; c->y = y; }
+    c->x += (x - c->x) * a; c->y += (y - c->y) * a;
+    m = sqrtf(c->x * c->x + c->y * c->y);
+    if (m < 0.001f) return;
+    float t = (m - 0.13f) / 0.85f;
+    t = t < 0 ? 0 : t > 1 ? 1 : t;
+    c->held = t > 0.7f ? c->held + dt : 0;
+    float f = 0.15f * t + 0.85f * powf(t, 1.9f), cap = 0.6f + (c->held > 0.35f ? 0.4f : c->held / 0.35f * 0.4f);
+    float v = (f < cap ? f : cap) * 800.0f * (pad_screen_h / 720.0f) * pad_cursor_scale;
+    *dx = c->x / m * v * dt; *dy = c->y / m * v * dt;
+}
+
 void pad_frame(const pad_io *out, const pad_state *ps, int menu, float dt, uint32_t now) {
     io = out;
     static int last_menu = -1;
@@ -529,10 +555,15 @@ void pad_frame(const pad_io *out, const pad_state *ps, int menu, float dt, uint3
             if (mode == M_DPAD || mode == M_BUTTONS) {     /* the stick as four keys (WASD) */
                 float th = g->deadzone > 0.2f ? g->deadzone : 0.3f;
                 d[I_N] = y < -th; d[I_S] = y > th; d[I_W] = x < -th; d[I_E] = x > th;
+            } else if (menu && (mode == M_MOUSE || mode == M_CAMERA)) {
+                static cursor_st cs[2];
+                float dx, dy;
+                cursor_step(&cs[s == SRC_RSTICK], x, y, dt, &dx, &dy);
+                mx_acc += dx * g->sens / 100.0f; my_acc += dy * g->sens / 100.0f;
             } else if (mode == M_MOUSE || mode == M_CAMERA) {
                 float k = 1000.0f * g->sens / 100.0f * pad_mouse_scale;     /* px/s at full deflection, sensitivity 100 */
                 mx_acc += curve(x, g) * k * dt;
-                my_acc += curve(y, g) * k * dt * (menu ? 1.0f : 0.6f);
+                my_acc += curve(y, g) * k * dt * 0.6f;
             }
         }
         for (int i = 0; i < I_NUM; i++) input(s, i, d[i], g, now);

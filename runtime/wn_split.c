@@ -45,4 +45,38 @@ WN_FN wn_ret_rax_rdx_xmm0 f_ec8ab0_body(uint64_t rdi, uint64_t rsi, uint64_t rsp
 wn_ret_rax_rdx_xmm0 f_ec8ab0(uint64_t rdi, uint64_t rsi, uint64_t rsp) { return f_ec8ab0_body(rdi, rsi, rsp); }
 WN_FN wn_ret_rdx f_dcfed0_body(uint64_t rdi, uint64_t rsp);
 wn_ret_rdx f_dcfed0(uint64_t rdi, uint64_t rsp) { return f_dcfed0_body(rdi, rsp); }
+WN_FN wn_ret_rax_rdx_xmm0_xmm1 f_102b050_body(uint64_t rdi, uint64_t rsi, uint64_t rdx, uint64_t rcx, uint64_t r8, uint64_t rsp);
+wn_ret_rax_rdx_xmm0_xmm1 f_102b050(uint64_t rdi, uint64_t rsi, uint64_t rdx, uint64_t rcx, uint64_t r8, uint64_t rsp) { return f_102b050_body(rdi, rsi, rdx, rcx, r8, rsp); }
+WN_FN wn_ret_rax_rdx_xmm0_xmm1 f_1054aa0_body(uint64_t rdi, uint64_t rsi, uint64_t rdx, uint64_t rcx, uint64_t r8, uint64_t r9, uint64_t rsp);
+wn_ret_rax_rdx_xmm0_xmm1 f_1054aa0(uint64_t rdi, uint64_t rsi, uint64_t rdx, uint64_t rcx, uint64_t r8, uint64_t r9, uint64_t rsp) { return f_1054aa0_body(rdi, rsi, rdx, rcx, r8, r9, rsp); }
+WN_FN uint64_t f_eb9ce0_body(uint64_t rdi, uint64_t rsp);
+uint64_t f_eb9ce0(uint64_t rdi, uint64_t rsp) { return f_eb9ce0_body(rdi, rsp); }
+WN_FN wn_ret_rdx_xmm0_xmm1 f_102a820_body(uint64_t rdi, uint64_t rsi, uint64_t rdx, uint64_t rcx, uint64_t rsp);
+wn_ret_rdx_xmm0_xmm1 f_102a820(uint64_t rdi, uint64_t rsi, uint64_t rdx, uint64_t rcx, uint64_t rsp) { return f_102a820_body(rdi, rsi, rdx, rcx, rsp); }
+WN_FN wn_ret_xmm0_xmm1 f_e1a930_body(uint64_t rdi, uint64_t rsp);
+wn_ret_xmm0_xmm1 f_e1a930(uint64_t rdi, uint64_t rsp) { return f_e1a930_body(rdi, rsp); }
+WN_FN wn_ret_rax_rdx f_107fa60_body(uint64_t rdi, uint64_t rsi, uint64_t rsp);
+wn_ret_rax_rdx f_107fa60(uint64_t rdi, uint64_t rsi, uint64_t rsp) { return f_107fa60_body(rdi, rsi, rsp); }
+WN_FN uint64_t f_107fc40_body(uint64_t rdi, uint64_t rsi, uint64_t rdx, uint64_t rcx, uint64_t rsp, v4f xmm0);
+uint64_t f_107fc40(uint64_t rdi, uint64_t rsi, uint64_t rdx, uint64_t rcx, uint64_t rsp, v4f xmm0) { return f_107fc40_body(rdi, rsi, rdx, rcx, rsp, xmm0); }
+WN_FN wn_ret_rax_rdx_xmm0_xmm1 f_1089060_body(uint64_t rdi, uint64_t rsi, uint64_t rdx, uint64_t rsp);
+wn_ret_rax_rdx_xmm0_xmm1 f_1089060(uint64_t rdi, uint64_t rsi, uint64_t rdx, uint64_t rsp) { return f_1089060_body(rdi, rsi, rdx, rsp); }
+WN_FN wn_ret_rdx_xmm0 f_10888a0_body(uint64_t rdi, uint64_t rsp);
+wn_ret_rdx_xmm0 f_10888a0(uint64_t rdi, uint64_t rsp) { return f_10888a0_body(rdi, rsp); }
+WN_FN uint64_t f_107ff60_body(uint64_t rdi, uint64_t rsp);
+uint64_t f_107ff60(uint64_t rdi, uint64_t rsp) { return f_107ff60_body(rdi, rsp); }
+WN_FN void f_1080380_body(uint64_t rdi, uint64_t rsp);
+void f_1080380(uint64_t rdi, uint64_t rsp) { f_1080380_body(rdi, rsp); }
+WN_FN uint64_t f_f2ccf0_body(uint64_t rdi, uint64_t rsi, uint64_t rsp);
+uint64_t f_f2ccf0(uint64_t rdi, uint64_t rsi, uint64_t rsp) { return f_f2ccf0_body(rdi, rsi, rsp); }
+WN_FN v4f f_ffc750_body(uint64_t rdi, uint64_t rsp);
+v4f f_ffc750(uint64_t rdi, uint64_t rsp) { return f_ffc750_body(rdi, rsp); }
+WN_FN uint64_t f_105c580_body(uint64_t rdi, uint64_t rsi, uint64_t rsp);
+uint64_t f_105c580(uint64_t rdi, uint64_t rsi, uint64_t rsp) { return f_105c580_body(rdi, rsi, rsp); }
+WN_FN wn_ret_xmm0_xmm1 f_105c6f0_body(uint64_t rdi, uint64_t rsi, uint64_t rdx, uint64_t rsp);
+wn_ret_xmm0_xmm1 f_105c6f0(uint64_t rdi, uint64_t rsi, uint64_t rdx, uint64_t rsp) { return f_105c6f0_body(rdi, rsi, rdx, rsp); }
+WN_FN v4f f_f03080_body(uint64_t rdi, uint64_t rsp);
+v4f f_f03080(uint64_t rdi, uint64_t rsp) { return f_f03080_body(rdi, rsp); }
+WN_FN void f_10ef220_body(uint64_t rdi, uint64_t rsi, uint64_t rsp);
+void f_10ef220(uint64_t rdi, uint64_t rsi, uint64_t rsp) { f_10ef220_body(rdi, rsi, rsp); }
 #endif

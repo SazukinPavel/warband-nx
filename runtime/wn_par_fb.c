@@ -30,7 +30,23 @@ static void run_some(void) {
         int i = __atomic_fetch_add(&next_i, CHUNK, __ATOMIC_RELAXED);
         if (i >= nslots) break;
         int e = i + CHUNK < nslots ? i + CHUNK : nslots;
-        for (; i < e; i++) fb_rec(slots[i], cur_rsp);
+        for (; i < e; i++) {
+            /* record -> mesh -> the mesh it was made from, one step ahead of the other */
+            if (i + 8 < nslots) __builtin_prefetch((const void *)(uintptr_t)(LD64(slots[i + 8]) + 0x940));
+            if (i + 5 < nslots) {
+                uint64_t rec = LD64(slots[i + 5]), m = LD64(rec + 0x940);
+                __builtin_prefetch((const void *)(uintptr_t)(m + 0xb0));
+                __builtin_prefetch((const void *)(uintptr_t)(m + 0x150));
+                __builtin_prefetch((const void *)(uintptr_t)(m + 0x230));
+                __builtin_prefetch((const void *)(uintptr_t)(m + 0x2c4));
+                __builtin_prefetch((const void *)(uintptr_t)(m + 0x3c4));
+            }
+            if (i + 2 < nslots) {
+                uint64_t from = LD64(LD64(LD64(slots[i + 2]) + 0x940) + 0xb0);
+                if (from) { __builtin_prefetch((const void *)(uintptr_t)(from + 0x230)); __builtin_prefetch((const void *)(uintptr_t)(from + 0x2c4)); }
+            }
+            fb_rec(slots[i], cur_rsp);
+        }
     }
 }
 static void *worker(void *arg) {

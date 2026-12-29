@@ -1,5 +1,5 @@
 /* FMOD Ex replacement for the ports that have no FMOD (Switch, AArch64 test build): the part of the low-level
- * API the game uses, on SDL2 audio. Samples (ogg via stb_vorbis, wav via SDL) are decoded to 16-bit PCM when
+ * API the game uses, on SDL2 audio. Samples (ogg via stb_vorbis, flac and mp3 via dr_libs for mods, wav via SDL) are decoded to 16-bit PCM when
  * created; streams (music) are decoded in the mixer. 3D sounds: inverse (or linear) distance rolloff between
  * the sound's min/max distance and a pan from the listener's right vector. Channel handles carry a
  * generation, so a handle to a reused channel is rejected like FMOD does. End-of-channel callbacks are
@@ -21,6 +21,11 @@
 #pragma GCC diagnostic ignored "-Wunused-function"
 #define STB_VORBIS_NO_PUSHDATA_API
 #include "../third_party/stb_vorbis.c"
+#define DR_FLAC_IMPLEMENTATION
+#define DR_FLAC_NO_OGG
+#include "../third_party/dr_flac.h"
+#define DR_MP3_IMPLEMENTATION
+#include "../third_party/dr_mp3.h"
 #pragma GCC diagnostic pop
 
 enum { OK = 0, ERR_CHANNEL_ALLOC = 10, ERR_FILE_NOTFOUND = 23, ERR_FORMAT = 25, ERR_INVALID_HANDLE = 36 };
@@ -30,6 +35,34 @@ enum { TU_MS = 1, TU_PCM = 2, TU_PCMBYTES = 4 };
 #define MAXCH 128
 
 typedef struct { float x, y, z; } vec3;
+
+/* a music stream's decoder: .ogg (the game's own), .flac or .mp3 (mods). Frames come out as interleaved stereo */
+typedef struct { stb_vorbis *ogg; drflac *flac; drmp3 *mp3; int nch; } sdec;
+static void sdec_close(sdec *d) {
+    if (!d) return;
+    if (d->ogg) stb_vorbis_close(d->ogg);
+    if (d->flac) drflac_close(d->flac);
+    if (d->mp3) { drmp3_uninit(d->mp3); free(d->mp3); }
+    free(d);
+}
+static int sdec_read(sdec *d, int16_t *out, int shorts) {      /* frames read; 0 at the end */
+    if (d->ogg) return stb_vorbis_get_samples_short_interleaved(d->ogg, 2, out, shorts);
+    int want = shorts / 2, n = 0;
+    int16_t t[256 * 8];
+    while (n < want) {
+        int k = want - n < 256 ? want - n : 256;
+        int got = d->flac ? (int)drflac_read_pcm_frames_s16(d->flac, (drflac_uint64)k, t) : (int)drmp3_read_pcm_frames_s16(d->mp3, (drmp3_uint64)k, t);
+        for (int i = 0; i < got; i++) { out[(n + i) * 2] = t[i * d->nch]; out[(n + i) * 2 + 1] = t[i * d->nch + (d->nch > 1)]; }
+        n += got;
+        if (got < k) break;
+    }
+    return n;
+}
+static void sdec_seek(sdec *d, unsigned f) {
+    if (d->ogg) { if (f) stb_vorbis_seek(d->ogg, f); else stb_vorbis_seek_start(d->ogg); }
+    else if (d->flac) drflac_seek_to_pcm_frame(d->flac, f);
+    else drmp3_seek_to_pcm_frame(d->mp3, f);
+}
 
 typedef struct snd {
     char *path;
@@ -55,7 +88,7 @@ typedef struct chan {
     float gl, gr;            /* gains used by the mixer */
     void *ud;
     uint64_t cb;             /* guest end callback */
-    stb_vorbis *v;           /* stream decoder */
+    sdec *v;                 /* stream decoder */
     int16_t buf[2048 * 2];
     int64_t b0;              /* frame index of buf[0] */
     int bn;                  /* frames in buf */
@@ -66,7 +99,7 @@ typedef struct chan {
      * (dec_busy); a stop then leaves it to the mixer to close */
     int16_t nbuf[2048 * 2];
     int nbn, nvalid, dec_busy;
-    stb_vorbis *dec_v;
+    sdec *dec_v;
     int opening;             /* a stream's decoder being opened by the opener thread (play returned at once) */
     unsigned open_gen;
     double open_seek;        /* a setPosition meanwhile: done when it is open (-1: none) */
@@ -125,7 +158,7 @@ static void stop_chan(chan *c) {
     c->active = 0;
     c->opening = 0;
     if (c->v) {
-        if (!(c->dec_busy && c->dec_v == c->v)) stb_vorbis_close(c->v);     /* else the mixer closes it after its decode */
+        if (!(c->dec_busy && c->dec_v == c->v)) sdec_close(c->v);     /* else the mixer closes it after its decode */
         c->v = NULL;
     }
     c->nvalid = 0;
@@ -137,7 +170,7 @@ static int next_chunk(chan *c) {
         if (c->nbn > 0) memcpy(c->buf, c->nbuf, (size_t)c->nbn * 2 * sizeof(int16_t));
         return c->nbn;
     }
-    return stb_vorbis_get_samples_short_interleaved(c->v, 2, c->buf, 2048 * 2);
+    return sdec_read(c->v, c->buf, 2048 * 2);
 }
 
 /* stream frame i (i only grows, except a loop restarts at 0); 0 at the end */
@@ -177,7 +210,7 @@ static void mix_chan(chan *c, int n, float *acc) {
             int16_t a[2], b[2];
             if (!stream_frame(c, i0, a) || !stream_frame(c, i0 + 1, b)) {
                 if ((c->mode & (LOOP_NORMAL | LOOP_BIDI)) && c->b0 > 0) {
-                    stb_vorbis_seek_start(c->v); c->nvalid = 0; c->b0 = 0; c->bn = 0; c->pos = 0; continue;
+                    sdec_seek(c->v, 0); c->nvalid = 0; c->b0 = 0; c->bn = 0; c->pos = 0; continue;
                 }
                 stop_chan(c); if (c->cb) c->cbpending = 1;
                 break;
@@ -205,11 +238,11 @@ static void mix_chan(chan *c, int n, float *acc) {
 static void predecode(chan *c) {
     static int16_t tmp[2048 * 2];
     CLOCK(c);
-    stb_vorbis *v = c->active && c->s && c->s->stream && c->v && !c->nvalid ? c->v : NULL;
+    sdec *v = c->active && c->s && c->s->stream && c->v && !c->nvalid ? c->v : NULL;
     if (v) { c->dec_busy = 1; c->dec_v = v; }
     CUNLOCK(c);
     if (!v) return;
-    int k = stb_vorbis_get_samples_short_interleaved(v, 2, tmp, 2048 * 2);
+    int k = sdec_read(v, tmp, 2048 * 2);
     CLOCK(c);
     c->dec_busy = 0;
     c->dec_v = NULL;
@@ -217,7 +250,7 @@ static void predecode(chan *c) {
         if (k > 0) memcpy(c->nbuf, tmp, (size_t)k * 2 * sizeof(int16_t));
         c->nbn = k < 0 ? 0 : k;
         c->nvalid = 1;
-    } else stb_vorbis_close(v);        /* stopped or replaced meanwhile: stop_chan left it to us */
+    } else sdec_close(v);        /* stopped or replaced meanwhile: stop_chan left it to us */
     CUNLOCK(c);
 }
 
@@ -269,10 +302,19 @@ typedef struct pcmc {
     char *path; int16_t *pcm; uint32_t frames; int nch, rate, refs; struct pcmc *next;
     uint8_t *file; int len;          /* the .ogg, until a decoder thread has decoded it */
     uint32_t hdr_frames;             /* the length from its last page (0: unknown): getLength need not wait */
+    volatile int head;               /* 1: nch, rate and hdr_frames are known (0: the file is still to be read) */
     volatile int ready;              /* 1: pcm and frames are there (decoded the same way as before, only elsewhere) */
+    int is_long;                     /* not kept decoded: played from the file, as music is (LONG_BYTES) */
     struct pcmc *qnext;
 } pcmc;
 static pcmc *pcms;
+/* A sound longer than this when decoded (12-24 s) is played from its file, as FMOD plays music, and its samples are not
+ * kept. A Clash of Kings has minutes of voices of places as .mp3 sounds: 15 files took 385 MB of the console's 3.2 GB. */
+#define LONG_BYTES (2u << 20)
+static int is_ext(const char *p, const char *e);
+static int long_sound(const char *p, int nch, uint32_t frames) {
+    return (uint64_t)frames * (unsigned)(nch > 1 ? 2 : 1) * 2 > LONG_BYTES && (is_ext(p, ".ogg") || is_ext(p, ".flac") || is_ext(p, ".mp3"));
+}
 static unsigned long snd_created, snd_decoded;
 static pcmc *pcm_find(const char *path) {
     for (pcmc *c = pcms; c; c = c->next) if (!strcmp(c->path, path)) return c;
@@ -297,19 +339,140 @@ static SDL_mutex *dq_mu;
 static SDL_cond *dq_cv, *dq_done;
 static pcmc *dq_head, *dq_tail;
 static int dq_threads;
+static int is_ext(const char *p, const char *e) { size_t l = strlen(p), n = strlen(e); return l > n && !strcasecmp(p + l - n, e); }
+static uint8_t *read_all(const char *p, int *len);
+static int ogg_head(const uint8_t *b, int n, int *ch, int *rate, uint32_t *len);
+/* a whole file in memory -> 16-bit frames; -1: broken */
+static int decode_memory(const char *p, const uint8_t *b, int len, int *nc, int *rate, short **out) {
+    size_t l = strlen(p);
+    if (len >= 4 && !memcmp(b, "OggS", 4)) return stb_vorbis_decode_memory(b, len, nc, rate, out);
+    if (l > 5 && !strcasecmp(p + l - 5, ".flac")) {
+        unsigned ch = 0, r = 0; drflac_uint64 n = 0;
+        *out = drflac_open_memory_and_read_pcm_frames_s16(b, (size_t)len, &ch, &r, &n, NULL);
+        *nc = (int)ch; *rate = (int)r;
+        return *out ? (int)n : -1;
+    }
+    if (!is_ext(p, ".mp3")) {      /* a WAV (or anything else SDL reads) */
+        SDL_AudioSpec spec; Uint8 *buf; Uint32 blen;
+        if (!SDL_LoadWAV_RW(SDL_RWFromConstMem(b, len), 1, &spec, &buf, &blen)) return -1;
+        SDL_AudioCVT cvt;
+        if (SDL_BuildAudioCVT(&cvt, spec.format, spec.channels, spec.freq, AUDIO_S16SYS, (Uint8)(spec.channels > 2 ? 2 : spec.channels), spec.freq) < 0) { SDL_FreeWAV(buf); return -1; }
+        cvt.len = (int)blen;
+        cvt.buf = malloc((size_t)blen * (size_t)(cvt.len_mult > 0 ? cvt.len_mult : 1));
+        memcpy(cvt.buf, buf, blen);
+        SDL_FreeWAV(buf);
+        if (cvt.needed) SDL_ConvertAudio(&cvt);
+        *out = (short *)cvt.buf; *nc = spec.channels > 2 ? 2 : spec.channels; *rate = spec.freq;
+        return (cvt.needed ? cvt.len_cvt : cvt.len) / (2 * *nc);
+    }
+    drmp3_config cf = {0}; drmp3_uint64 n = 0;
+    *out = drmp3_open_memory_and_read_pcm_frames_s16(b, (size_t)len, &cf, &n, NULL);
+    *nc = (int)cf.channels; *rate = (int)cf.sampleRate;
+    return *out ? (int)n : -1;
+}
+/* channels, rate and length (0: unknown) of a flac or mp3 file */
+static int other_head(const char *p, const uint8_t *b, int len, int *ch, int *rate, uint32_t *frames) {
+    size_t l = strlen(p);
+    if (l > 5 && !strcasecmp(p + l - 5, ".flac")) {
+        drflac *f = drflac_open_memory(b, (size_t)len, NULL);
+        if (!f) return 0;
+        *ch = f->channels; *rate = (int)f->sampleRate; *frames = (uint32_t)f->totalPCMFrameCount;
+        drflac_close(f);
+        return *ch <= 8;
+    }
+    drmp3 m;
+    if (!drmp3_init_memory(&m, b, (size_t)len, NULL)) return 0;
+    *ch = (int)m.channels; *rate = (int)m.sampleRate; *frames = 0;
+    drmp3_uninit(&m);
+    return 1;
+}
+/* ---------------------------------------------------------------- the headers of the sounds, kept in a file
+ * The game asks every sound's rate right after creating it (getDefaults), so it waited for each file to be read:
+ * ~900 files of Pendor, more than 10 s in one frame on the console (12-22). sounds.idx in the game folder keeps
+ * channels, rate and length by path: from a mod's second start on, nothing waits and the files are read and
+ * decoded in the background. An entry that does not match its file is corrected when the file is read. */
+typedef struct { char *path; int nch, rate; uint32_t frames; } sidx;
+static sidx *ix; static unsigned ix_n, ix_cap; static int ix_dirty, ix_loaded;      /* under dq_mu; open addressing, cap a power of 2 */
+#ifdef __SWITCH__
+#define IDX_FILE WN_NX_GAMEDIR "sounds.idx"
+#else
+#define IDX_FILE getenv("WN_SOUND_IDX")
+#endif
+static unsigned ix_hash(const char *p) { unsigned h = 2166136261u; for (; *p; p++) { h ^= (uint8_t)*p; h *= 16777619u; } return h; }
+static sidx *ix_slot(const char *p) {
+    unsigned i = ix_hash(p) & (ix_cap - 1);
+    while (ix[i].path && strcmp(ix[i].path, p)) i = (i + 1) & (ix_cap - 1);
+    return &ix[i];
+}
+static void ix_set(const char *p, int nch, int rate, uint32_t frames) {
+    if ((ix_n + 1) * 2 > ix_cap) {
+        sidx *o = ix; unsigned oc = ix_cap;
+        ix_cap = oc ? oc * 2 : 4096; ix = calloc(ix_cap, sizeof *ix);
+        for (unsigned i = 0; i < oc; i++) if (o[i].path) *ix_slot(o[i].path) = o[i];
+        free(o);
+    }
+    sidx *e = ix_slot(p);
+    if (!e->path) { e->path = strdup(p); ix_n++; }
+    else if (e->nch == nch && e->rate == rate && e->frames == frames) return;
+    e->nch = nch; e->rate = rate; e->frames = frames;
+    ix_dirty = 1;
+}
+static void ix_load(void) {
+    ix_loaded = 1;
+    const char *fn = IDX_FILE;
+    FILE *f = fn ? fopen(fn, "r") : NULL;
+    char l[600];
+    while (f && fgets(l, sizeof l, f)) {
+        int nch, rate, at = 0; unsigned fr;
+        l[strcspn(l, "\r\n")] = 0;
+        if (sscanf(l, "%d %d %u %n", &nch, &rate, &fr, &at) == 3 && at && nch >= 1 && nch <= 2 && rate > 0 && l[at]) ix_set(l + at, nch, rate, fr);
+    }
+    if (f) fclose(f);
+    ix_dirty = 0;
+    fprintf(stderr, "[wn] sounds.idx: %u sounds known\n", ix_n);
+}
+static void ix_save(void) {      /* the queue is empty: written once, to a new file first */
+    const char *fn = IDX_FILE;
+    ix_dirty = 0;
+    if (!fn) return;
+    char t[300]; snprintf(t, sizeof t, "%s.new", fn);
+    FILE *f = fopen(t, "w");
+    if (!f) return;
+    for (unsigned i = 0; i < ix_cap; i++) if (ix[i].path) fprintf(f, "%d %d %u %s\n", ix[i].nch, ix[i].rate, ix[i].frames, ix[i].path);
+    if (fclose(f)) { remove(t); return; }
+    remove(fn); rename(t, fn);
+}
+static unsigned long read_ms, dec_ms;
 static int decode_thread(void *u) {
     extern void wnx_pin_core(int, const char *) __attribute__((weak));
     if (wnx_pin_core) wnx_pin_core((int)(intptr_t)u, "sound decoder");
     for (;;) {
         SDL_LockMutex(dq_mu);
-        while (!dq_head) SDL_CondWait(dq_cv, dq_mu);
+        while (!dq_head) {
+            if (!ix_dirty || SDL_CondWaitTimeout(dq_cv, dq_mu, 3000) != SDL_MUTEX_TIMEDOUT) { if (!dq_head && !ix_dirty) SDL_CondWait(dq_cv, dq_mu); }
+            else if (ix_dirty && !dq_head) ix_save();
+        }
         pcmc *c = dq_head;
         dq_head = c->qnext;
         if (!dq_head) dq_tail = NULL;
         SDL_UnlockMutex(dq_mu);
-        int nc = 0, rate = 0;
+        int nc = 0, rate = 0, n = -1;
         short *out = NULL;
-        int n = stb_vorbis_decode_memory(c->file, c->len, &nc, &rate, &out);
+
+        Uint32 t0 = SDL_GetTicks();
+        c->file = read_all(c->path, &c->len);
+        Uint32 t1 = SDL_GetTicks();
+        if (c->file) {
+            int ch_ = 0, r_ = 0; uint32_t hl = 0;
+            if (is_ext(c->path, ".ogg") ? ogg_head(c->file, c->len, &ch_, &r_, &hl) :
+                is_ext(c->path, ".flac") || is_ext(c->path, ".mp3") ? other_head(c->path, c->file, c->len, &ch_, &r_, &hl) : 0) {
+                SDL_LockMutex(dq_mu);
+                c->nch = ch_ > 2 ? 2 : ch_; c->rate = r_; c->hdr_frames = hl; c->head = 1;
+                SDL_CondBroadcast(dq_done);
+                SDL_UnlockMutex(dq_mu);
+            }
+            n = decode_memory(c->path, c->file, c->len, &nc, &rate, &out);
+        }
         free(c->file); c->file = NULL;
         if (n < 0) { n = 0; out = NULL; }
         if (nc > 2) {                   /* keep the first two channels */
@@ -318,10 +481,18 @@ static int decode_thread(void *u) {
         }
         if (c->hdr_frames && c->hdr_frames != (uint32_t)n)
             fprintf(stderr, "[wn] sound %s: %d frames decoded, its last page said %u (getLength may have said that)\n", c->path, n, c->hdr_frames);
+        if (n > 0 && out) {      /* the decoders double their buffer as they go: only what the sound needs is kept (Pendor: 37 MB less) */
+            short *fit = realloc(out, (size_t)n * (size_t)(nc > 0 ? nc : 1) * 2);
+            if (fit) out = fit;
+        }
         SDL_LockMutex(dq_mu);
+        read_ms += t1 - t0; dec_ms += SDL_GetTicks() - t1;
+        if (n > 0 && nc && rate) ix_set(c->path, nc, rate, (uint32_t)n);
+        if (n > 0 && nc && long_sound(c->path, nc, (uint32_t)n)) { free(out); out = NULL; c->is_long = 1; c->hdr_frames = (uint32_t)n; }
         c->pcm = out; c->frames = (uint32_t)n;
         if (nc) c->nch = nc;
         if (rate) c->rate = rate;
+        c->head = 1;
         c->ready = 1;
         SDL_CondBroadcast(dq_done);
         SDL_UnlockMutex(dq_mu);
@@ -335,6 +506,16 @@ static void decode_later(pcmc *c) {
         dq_threads = 2;
     }
     SDL_LockMutex(dq_mu);
+    if (!ix_loaded) ix_load();
+    if (ix_cap) {
+        sidx *e = ix_slot(c->path);
+        if (e->path) { c->nch = e->nch; c->rate = e->rate; c->hdr_frames = e->frames; c->head = 1; }
+        if (e->path && long_sound(c->path, e->nch, e->frames)) {      /* nothing to read or decode */
+            c->is_long = 1; c->frames = e->frames; c->ready = 1;
+            SDL_UnlockMutex(dq_mu);
+            return;
+        }
+    }
     c->qnext = NULL;
     if (dq_tail) dq_tail->qnext = c; else dq_head = c;
     dq_tail = c;
@@ -368,20 +549,49 @@ static void snd_ready_(snd *s, int why) {
     SDL_LockMutex(dq_mu);      /* also orders the decoder's writes before these reads */
     while (!c->ready) SDL_CondWait(dq_done, dq_mu);
     s->pcm = c->pcm; s->frames = c->frames; s->nch = c->nch; s->rate = c->rate;
+    if (s->dfreq == 0) s->dfreq = (float)s->rate;
+    if (c->is_long && !why) s->stream = 1;      /* about to be played: each channel gets a decoder of its own */
     SDL_UnlockMutex(dq_mu);
 }
 #define snd_ready(s) snd_ready_(s, 0)
+/* channels, rate and the header's length, waiting until the file is read (the decoder threads read it) */
+static unsigned long snd_head_waits;
+static void snd_head(snd *s) {
+    if (!s || !s->pc || s->pcm) return;
+    pcmc *c = s->pc;
+    if (!c->head) snd_head_waits++;
+    SDL_LockMutex(dq_mu);
+    while (!c->head) SDL_CondWait(dq_done, dq_mu);
+    s->nch = c->nch; s->rate = c->rate;
+    SDL_UnlockMutex(dq_mu);
+    if (s->dfreq == 0) s->dfreq = (float)s->rate;
+}
 void wn_fmod_waits(unsigned long out[3]) { memcpy(out, snd_waits, sizeof snd_waits); }
 
 /* a music stream's file with a 64 KiB buffer: stb_vorbis reads it with fgetc, and its length (the last page's
  * granule, stb_vorbis_stream_length_in_samples) is found by scanning near the end and seeking back; with newlib's
  * 1 KiB buffer that was a card read every few hundred bytes: a 47 ms frame when the battle music changed (console
  * sampler 12-17). The same bytes, so the same samples. */
-static stb_vorbis *open_stream(const char *p, int *err) {
-    FILE *f = fopen(p, "rb");
-    if (!f) { *err = VORBIS_file_open_failure; return NULL; }
-    setvbuf(f, NULL, _IOFBF, 64 << 10);
-    return stb_vorbis_open_file(f, 1, err, NULL);     /* closes f with the decoder */
+static sdec *open_stream(const char *p, int *err) {
+    sdec *d = calloc(1, sizeof *d);
+    *err = 0;
+    if (is_ext(p, ".flac")) {
+        d->flac = drflac_open_file(p, NULL);
+        if (d->flac && d->flac->channels <= 8) { d->nch = d->flac->channels; return d; }
+    } else if (is_ext(p, ".mp3")) {
+        d->mp3 = calloc(1, sizeof *d->mp3);
+        if (drmp3_init_file(d->mp3, p, NULL)) { d->nch = (int)d->mp3->channels; return d; }
+        free(d->mp3); d->mp3 = NULL;
+    } else {
+        FILE *f = fopen(p, "rb");
+        if (f) {
+            setvbuf(f, NULL, _IOFBF, 64 << 10);
+            d->ogg = stb_vorbis_open_file(f, 1, err, NULL);     /* closes f with the decoder */
+        } else *err = VORBIS_file_open_failure;
+        if (d->ogg) return d;
+    }
+    sdec_close(d);
+    return NULL;
 }
 
 /* the whole file into memory: one open of the card */
@@ -397,11 +607,31 @@ static uint8_t *read_all(const char *p, int *len) {
     *len = (int)n;
     return b;
 }
+int wnx_dc_missing(const char *path) __attribute__((weak));     /* wn_nx_libc.c: the folder listing in memory */
+static int file_there(const char *p) {
+#ifdef __SWITCH__
+    if (wnx_dc_missing) return !wnx_dc_missing(p);
+#endif
+    FILE *f = fopen(p, "rb");
+    if (f) fclose(f);
+    return f != NULL;
+}
 static int load(snd *s) {
     const char *p = s->path;
     size_t l = strlen(p);
-    if (l > 4 && !strcasecmp(p + l - 4, ".ogg")) {
-        if (s->stream) {
+    int other = is_ext(p, ".flac") || is_ext(p, ".mp3");
+    if (other && s->stream) {      /* a mod's music: the length from the decoder (an mp3 is scanned for it) */
+        int err;
+        sdec *d = open_stream(p, &err);
+        if (!d) return ERR_FILE_NOTFOUND;
+        s->nch = 2;
+        s->rate = d->flac ? (int)d->flac->sampleRate : (int)d->mp3->sampleRate;
+        s->frames = d->flac ? (uint32_t)d->flac->totalPCMFrameCount : (uint32_t)drmp3_get_pcm_frame_count(d->mp3);
+        sdec_close(d);
+        return OK;
+    }
+    if (l > 4 && !strcasecmp(p + l - 4, ".ogg") && s->stream) {
+        {
             /* rate and length from the first page and the last one (ogg_head: for every .ogg of the game what
              * stb_vorbis says), one open and two small reads: no decoder set up and dropped on the game's thread
              * (12-19: a 39 ms frame when the battle music changed) */
@@ -422,46 +652,21 @@ static int load(snd *s) {
             s->frames = hl;
             return OK;
         }
-        pcmc *c = pcm_find(p);
-        if (!c) {
-            int len;
-            uint8_t *file = read_all(p, &len);
-            if (!file) return ERR_FILE_NOTFOUND;
-            int ch, rate;
-            uint32_t hl;
-            if (!ogg_head(file, len, &ch, &rate, &hl)) { free(file); return ERR_FILE_NOTFOUND; }
-            c = calloc(1, sizeof *c);
-            c->path = strdup(p); c->nch = ch > 2 ? 2 : ch; c->rate = rate; c->hdr_frames = hl;
-            c->file = file; c->len = len;
-            c->next = pcms; pcms = c;
-            snd_decoded++;
-            decode_later(c);
-        }
-        c->refs++;
-        s->pc = c;
-        s->pcm = NULL; s->frames = 0; s->nch = c->nch; s->rate = c->rate;
-        s->stream = 0;
-        return OK;
     }
-    SDL_AudioSpec spec;
-    Uint8 *buf;
-    Uint32 blen;
-    if (!SDL_LoadWAV(p, &spec, &buf, &blen)) return ERR_FILE_NOTFOUND;
-    int nc = spec.channels > 2 ? 2 : spec.channels;
-    SDL_AudioCVT cvt;
-    if (SDL_BuildAudioCVT(&cvt, spec.format, spec.channels, spec.freq, AUDIO_S16SYS, (Uint8)nc, spec.freq) < 0) {
-        SDL_FreeWAV(buf);
-        return ERR_FORMAT;
+    /* a sample: only looked for here; the decoder threads read and decode it (Pendor's ~900 sounds, read on the
+     * game's thread, were one frame of more than 10 s on the console, 12-22) */
+    pcmc *c = pcm_find(p);
+    if (!c) {
+        if (!file_there(p)) return ERR_FILE_NOTFOUND;
+        c = calloc(1, sizeof *c);
+        c->path = strdup(p); c->nch = 1;
+        c->next = pcms; pcms = c;
+        snd_decoded++;
+        decode_later(c);
     }
-    cvt.len = (int)blen;
-    cvt.buf = malloc((size_t)blen * (size_t)(cvt.len_mult > 0 ? cvt.len_mult : 1));
-    memcpy(cvt.buf, buf, blen);
-    SDL_FreeWAV(buf);
-    if (cvt.needed) SDL_ConvertAudio(&cvt);
-    s->pcm = (int16_t *)cvt.buf;
-    s->nch = nc;
-    s->frames = (uint32_t)(cvt.needed ? cvt.len_cvt : cvt.len) / (uint32_t)(2 * nc);
-    s->rate = spec.freq;
+    c->refs++;
+    s->pc = c;
+    s->pcm = NULL; s->frames = 0; s->nch = c->nch; s->rate = 0;
     s->stream = 0;
     return OK;
 }
@@ -517,15 +722,15 @@ static int opener_thread(void *p) {
         if (!want) continue;
         int err;
         Uint32 t0 = SDL_GetTicks();
-        stb_vorbis *v = open_stream(path, &err);
+        sdec *v = open_stream(path, &err);
         fprintf(stderr, "[wn] stream %s opened in %llu ms (opener thread)%s\n", path,
                 (unsigned long long)(SDL_GetTicks() - t0), v ? "" : ": FAILED");
         CLOCK(c);
         if (v && c->opening && c->active && c->gen == gen && !c->v) {
             c->v = v; c->opening = 0;
-            if (c->open_seek >= 0) { stb_vorbis_seek(v, (unsigned)c->open_seek); c->b0 = (int64_t)c->open_seek; c->bn = 0; }
+            if (c->open_seek >= 0) { sdec_seek(v, (unsigned)c->open_seek); c->b0 = (int64_t)c->open_seek; c->bn = 0; }
         } else {
-            if (v) stb_vorbis_close(v);
+            if (v) sdec_close(v);
             if (c->gen == gen && c->opening) { c->opening = 0; stop_chan(c); }      /* the file failed to open */
         }
         CUNLOCK(c);
@@ -559,7 +764,7 @@ static int create(const char *name, unsigned mode, snd **out, int stream) {
     }
     s->dfreq = (float)s->rate;
     if (out) *out = s;
-    if (++snd_created % 200 == 0) fprintf(stderr, "[wn] sounds: %lu created, %lu files decoded; waits for decoding: play %lu, length %lu, release %lu\n", snd_created, snd_decoded, snd_waits[0], snd_waits[1], snd_waits[2]);
+    if (++snd_created % 200 == 0) fprintf(stderr, "[wn] sounds: %lu created, %lu files decoded; waits for decoding: play %lu, length %lu, release %lu, header %lu; reading %lu ms, decoding %lu ms on 2 threads\n", snd_created, snd_decoded, snd_waits[0], snd_waits[1], snd_waits[2], snd_head_waits, read_ms, dec_ms);
     return OK;
 }
 
@@ -726,6 +931,7 @@ FN("_ZN4FMOD6System9playSoundE17FMOD_CHANNELINDEXPNS_5SoundEbPPNS_7ChannelE", f_
 
 FN("_ZN4FMOD5Sound11getDefaultsEPfS1_S1_Pi", f_s_getdef, (snd *s, float *f, float *v, float *p, int *pr)) {
     if (!s) return ERR_INVALID_HANDLE;
+    snd_head(s);
     if (f) *f = s->dfreq;
     if (v) *v = s->dvol;
     if (p) *p = s->dpan;
@@ -753,6 +959,7 @@ FN("_ZN4FMOD5Sound19set3DMinMaxDistanceEff", f_s_minmax, (snd *s, float mn, floa
 FN("_ZN4FMOD5Sound9getLengthEPjj", f_s_len, (snd *s, unsigned *l, unsigned u)) {
     if (!s) return ERR_INVALID_HANDLE;
     uint64_t f;
+    snd_head(s);
     if (!s->pcm && s->pc && s->pc->hdr_frames) f = s->pc->hdr_frames;      /* known without the samples */
     else { snd_ready_(s, 1); f = s->frames; }
     if (l) *l = (unsigned)(u == TU_MS ? f * 1000 / (unsigned)(s->rate ? s->rate : 1) : u == TU_PCMBYTES ? f * 2 * (unsigned)s->nch : f);
@@ -831,7 +1038,7 @@ FN("_ZN4FMOD7Channel11setPositionEjj", f_c_setpos, (void *h, unsigned p, unsigne
     if (c->s->stream && !c->v && c->opening) c->open_seek = f;
     if (c->s->stream && c->v) {
         c->nvalid = 0;
-        stb_vorbis_seek(c->v, (unsigned)f);
+        sdec_seek(c->v, (unsigned)f);
         c->b0 = (int64_t)f; c->bn = 0;
         c->last[0] = c->last[1] = 0;
     }

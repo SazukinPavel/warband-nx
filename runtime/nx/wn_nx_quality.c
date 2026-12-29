@@ -7,7 +7,7 @@
 #include <string.h>
 #include <math.h>
 
-typedef struct { const char *label, *key; int n; const char *names[4], *values[4]; const char *help[6]; } qrow;
+typedef struct { const char *label, *key; int n; const char *names[4], *values[4]; const char *help[7]; } qrow;
 static const qrow rows[] = {
     {"Character detail", "character_detail", 3, {"Low", "Medium", "High"}, {"0.2500", "0.5000", "1.0000"},
      {"How detailed soldiers are", "at a distance (the game's", "Character Detail slider).", "Lower: faster in big battles.", NULL}},
@@ -17,6 +17,10 @@ static const qrow rows[] = {
      {"Shadows of buildings, trees", "and the land.", NULL}},
     {"Grass density", "grass_density", 4, {"Off", "Low", "Medium", "High"}, {"0", "25", "50", "100"},
      {"How much grass is drawn", "(the game's Grass Density).", NULL}},
+    {"Fallen soldiers kept", "number_of_corpses", 4, {"0", "3", "10", "40"}, {"0", "3", "10", "40"},
+     {"How many bodies stay on the", "field (the game's Number of", "Corpses). Fewer: faster.", NULL}},
+    {"Falling physics", "number_of_ragdolls", 4, {"Off", "3 bodies", "10 bodies", "No limit"}, {"0", "3", "10", "99"},
+     {"Bodies that fall by physics", "at the same time (the game's", "Number of Ragdolls). Off: they", "play a falling animation;", "faster in big battles.", NULL}},
 };
 #define NQ (int)(sizeof rows / sizeof rows[0])
 static int cur[NQ], changed[NQ];      /* cur: index of the choice, -1 = the game's own value (Custom) */

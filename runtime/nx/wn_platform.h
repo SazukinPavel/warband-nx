@@ -2,6 +2,8 @@
  * layouts, object sizes, static initializers) or that do not exist here are redirected to wnx_*
  * implementations in wn_nx_libc.c / wn_nx_stubs.c. */
 #pragma once
+#define WN_LAZY_DEQUE      /* wn_lazy_deque.c: the empty queues of the scenes share their memory */
+#define WN_SYM__ZdlPv "wnx_ZdlPv"
 #define WN_SYM_open "wnx_open"
 #define WN_SYM_nanosleep "wnx_nanosleep"     /* wn_nx_frametl.c: shorter polling in wait_directx_operations */
 #define WN_SYM_fcntl "wnx_fcntl"

@@ -22,7 +22,7 @@ static char cfg_path[320], vdf_path[320], dir_path[256];
 
 int wnx_buttons_by_label;      /* wn_nx_input.c: 1 = Switch A is Xbox A (label), 0 = by position */
 static char layout[300] = "default";      /* "default", "orders", "edited" or a file in controls/ */
-static int mouse_pct = 100, edited, aa_mode = 2, tex_smooth = 0, hd_tex = 1;
+static int mouse_pct = 100, edited, aa_mode = 2, tex_smooth = 0, hd_tex = 1, battle_lim = 300, show_fps = 1;
 
 static void paths(void) {
     const char *d = getenv("WN_CONTROLS_DIR");      /* Linux test builds */
@@ -30,6 +30,48 @@ static void paths(void) {
     snprintf(cfg_path, sizeof cfg_path, "%scontrols.txt", dir_path);
     snprintf(vdf_path, sizeof vdf_path, "%scontrols.vdf", dir_path);
 }
+
+/* ---------------------------------------------------------------- modules */
+#include <dirent.h>
+static char mod_saved[64] = "Native", mods[32][64];
+static int nmods, mod_cur;
+int ctl_modules(void) {
+    if (nmods) return nmods;
+    snprintf(mods[nmods++], sizeof mods[0], "Native");
+    char p[700];
+    snprintf(p, sizeof p, "%sModules", dir_path);
+    DIR *d = opendir(p);
+    for (struct dirent *e; d && (e = readdir(d)) && nmods < 32;) {
+        if (e->d_name[0] == '.' || !strcasecmp(e->d_name, "Native") || strlen(e->d_name) >= sizeof mods[0]) continue;
+        snprintf(p, sizeof p, "%sModules/%s/module.ini", dir_path, e->d_name);
+        FILE *f = fopen(p, "r");
+        if (!f) continue;
+        fclose(f);
+        snprintf(mods[nmods++], sizeof mods[0], "%s", e->d_name);
+    }
+    if (d) closedir(d);
+    qsort(mods[1], (size_t)nmods - 1, sizeof mods[0], (int (*)(const void *, const void *))strcasecmp);
+    mod_cur = 0;
+    for (int i = 0; i < nmods; i++) if (!strcmp(mods[i], mod_saved)) mod_cur = i;
+    return nmods;
+}
+const char *ctl_module_name(int i) { return i >= 0 && i < ctl_modules() ? mods[i] : "Native"; }
+int ctl_module(void) { ctl_modules(); return mod_cur; }
+void ctl_set_module(int i) {
+    if (i < 0 || i >= ctl_modules()) return;
+    mod_cur = i;
+    snprintf(mod_saved, sizeof mod_saved, "%s", mods[i]);
+}
+const char *ctl_module_arg(void) {
+    static char a[80];
+    if (ctl_modules() < 2) return NULL;
+    snprintf(a, sizeof a, "-sm %s", mods[mod_cur]);
+    return a;
+}
+
+static int cursor_pct = 100;     /* the cursor in menus and on the map, apart from the camera's mouse_pct */
+int ctl_cursor(void) { return cursor_pct; }
+void ctl_set_cursor(int pct) { cursor_pct = pct < 25 ? 25 : pct > 300 ? 300 : pct; pad_cursor_scale = cursor_pct / 100.0f; }
 
 static void read_cfg(void) {
     pad_combo_defaults();      /* also on the first start, when there is no controls.txt yet */
@@ -42,10 +84,14 @@ static void read_cfg(void) {
         if (!strncmp(l, "layout=", 7)) snprintf(layout, sizeof layout, "%.200s", l + 7);
         else if (!strncmp(l, "buttons=", 8)) wnx_buttons_by_label = !strcmp(l + 8, "label");
         else if (!strncmp(l, "mouse=", 6)) mouse_pct = atoi(l + 6);
+        else if (!strncmp(l, "cursor=", 7)) ctl_set_cursor(atoi(l + 7));
         else if (!strncmp(l, "aa=", 3)) aa = atoi(l + 3);
         else if (!strncmp(l, "texsmooth=", 10)) ts = atoi(l + 10);
         else if (!strncmp(l, "gfx=", 4)) gfx = atoi(l + 4);
+        else if (!strncmp(l, "module=", 7)) snprintf(mod_saved, sizeof mod_saved, "%.63s", l + 7);
         else if (!strncmp(l, "hd=", 3)) hd_tex = atoi(l + 3) != 0;
+        else if (!strncmp(l, "fps=", 4)) show_fps = atoi(l + 4) != 0;
+        else if (!strncmp(l, "battle=", 7)) battle_lim = atoi(l + 7);
         else if (!strncmp(l, "lcombo=", 7)) lcombo = atoi(l + 7) != 0;     /* rc5: L combos on / off */
         else if (!strncmp(l, "combos=", 7) || !strncmp(l, "combo=", 6)) {     /* combo=l+up,battle,key_press 1 */
             if (!list) { list = 1; pad_combo_clear(); }
@@ -65,7 +111,7 @@ static void read_cfg(void) {
 static void write_cfg(void) {
     FILE *f = fopen(cfg_path, "w");
     if (!f) return;
-    fprintf(f, "layout=%s\nbuttons=%s\nmouse=%d\naa=%d\ntexsmooth=%d\ngfx=2\nhd=%d\ncombos=%d\n", layout, wnx_buttons_by_label ? "label" : "position", mouse_pct, aa_mode, tex_smooth, hd_tex, pad_combo_count());
+    fprintf(f, "layout=%s\nbuttons=%s\nmouse=%d\naa=%d\ntexsmooth=%d\ngfx=2\nhd=%d\nbattle=%d\nfps=%d\ncursor=%d\nmodule=%s\ncombos=%d\n", layout, wnx_buttons_by_label ? "label" : "position", mouse_pct, aa_mode, tex_smooth, hd_tex, battle_lim, show_fps, cursor_pct, mod_saved, pad_combo_count());
     for (int i = 0, m, b, w; i < pad_combo_count(); i++) {
         const char *act;
         pad_combo_get(i, &m, &b, &w, &act);
@@ -255,6 +301,20 @@ static int hd_folder(void) {
     return 0;
 }
 int ctl_hd(void) { return hd_tex; }
+/* soldiers on the field at most (wn_native_battle.c); 0 = as the module and the game's slider say */
+static const int lims[] = {150, 200, 300, 400, 0};
+int ctl_show_fps(void) { return show_fps; }      /* drawn by dkgl_swap */
+void ctl_set_fps(int on) { show_fps = on != 0; }
+int ctl_battle_limit(void) {
+    static int env = -2;
+    if (env == -2) env = getenv("WN_BATTLE_LIMIT") ? atoi(getenv("WN_BATTLE_LIMIT")) : -1;      /* tests */
+    return env >= 0 ? env : battle_lim;
+}
+void ctl_step_battle_limit(int d) {
+    int i = 0;
+    while (i < 4 && lims[i] != battle_lim) i++;
+    battle_lim = lims[(i + d + 5) % 5];
+}
 int ctl_hd_available(void) { return hd_folder() != 0; }
 void ctl_set_hd(int on) { hd_tex = on != 0; }
 void ctl_apply_hd(void) {

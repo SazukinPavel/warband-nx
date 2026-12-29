@@ -456,9 +456,9 @@ static void combo_edit(int ci) {
 /* Controls; returns 1 to play */
 static int controls(void) {
     char names[32][128];
-    /* the rows: 0-2 the settings, 3.. the items, then the combos and "Add a combo"; section titles before the
+    /* the rows: 0-3 the settings, 3.. the items, then the combos and "Add a combo"; section titles before the
      * settings, the buttons, the sticks and the combos */
-    enum { NSET = 3, R_ITEMS = NSET, R_COMBOS = NSET + PAD_ITEMS };
+    enum { NSET = 4, R_ITEMS = NSET, R_COMBOS = NSET + PAD_ITEMS };
     const int rows = 10, rh = 46, x0 = 64, y0 = 128, w = 760;
     int nl, sel = 0, top = 0;      /* top: the first visible line (titles count as lines) */
     for (;;) {
@@ -483,11 +483,11 @@ static int controls(void) {
             if (i == sel) { rrect(x0, y, w, rh - 4, 10, C_TILE_SEL, 0); rrect(x0, y, w, rh - 4, 10, C_ACCENT, 3); }
             char buf[160];
             if (i < NSET) {
-                const char *lbl = i == 0 ? "Layout" : i == 1 ? "Face buttons" : "Mouse speed";
+                const char *lbl = i == 0 ? "Layout" : i == 1 ? "Face buttons" : i == 2 ? "Camera speed" : "Cursor speed (menus, map)";
                 const char *val;
                 if (i == 0) val = ctl_layout_name(ctl_layout());
                 else if (i == 1) val = wnx_buttons_by_label ? "By label (A is A)" : "By position (as on Steam)";
-                else { snprintf(buf, sizeof buf, "%d%%", ctl_mouse()); val = buf; }
+                else { snprintf(buf, sizeof buf, "%d%%", i == 2 ? ctl_mouse() : ctl_cursor()); val = buf; }
                 text(x0 + 20, y + 29, lbl, 24, C_TEXT);
                 uint32_t vc = i == sel ? C_ACCENT : C_DIM;
                 int vw = text_w(val, 22);
@@ -530,7 +530,8 @@ static int controls(void) {
         const char *help[4] = {0};
         if (sel == 0) { help[0] = "The whole layout. Steam"; help[1] = "layouts (.vdf) from"; help[2] = "/switch/warband/controls/"; }
         else if (sel == 1) { help[0] = "By position: the bottom"; help[1] = "button is Xbox A (Steam)."; help[2] = "By label: A is A."; }
-        else if (sel == 2) { help[0] = "How fast the stick moves"; help[1] = "the cursor and the camera."; }
+        else if (sel == 2) { help[0] = "How fast the stick turns"; help[1] = "the camera in battle."; }
+        else if (sel == 3) { help[0] = "How fast the stick moves"; help[1] = "the cursor in menus and on"; help[2] = "the map. A light push is"; help[3] = "always slow."; }
         else if (sel < R_COMBOS) { help[0] = item_desc[sel - R_ITEMS]; help[1] = "Press A to choose what"; help[2] = "it does."; }
         else if (sel < R_COMBOS + nc) { help[0] = "Hold the first button,"; help[1] = "press the second."; help[2] = "A: change or delete it."; }
         else { help[0] = "A new combo: choose the"; help[1] = "buttons and what it does."; }
@@ -557,6 +558,7 @@ static int controls(void) {
                 for (int i = 0; i < nl; i++) if (!strcmp(names[i], ctl_layout())) cur = i;
                 ctl_set_layout(names[(cur + d + nl) % nl]);
             } else if (sel == 1) wnx_buttons_by_label = !wnx_buttons_by_label;
+            else if (sel == 3) ctl_set_cursor(ctl_cursor() + 25 * d > 300 ? 25 : ctl_cursor() + 25 * d < 25 ? 300 : ctl_cursor() + 25 * d);
             else ctl_set_mouse(ctl_mouse() + 25 * d > 400 ? 25 : ctl_mouse() + 25 * d < 25 ? 400 : ctl_mouse() + 25 * d);
         } else if (k == K_A && sel < R_COMBOS) pick_action(sel - R_ITEMS);
         else if (k == K_A && sel < R_COMBOS + nc) combo_edit(sel - R_COMBOS);
@@ -633,13 +635,19 @@ static void lang_save(void) {
     if (f) { fprintf(f, "%s", langs[lang_cur]); fclose(f); lang_start = lang_cur; fprintf(stderr, "[wn] launcher: language %s\n", langs[lang_cur]); }
 }
 
+static const char *lim_name(void) {
+    static char t[16];
+    if (!ctl_battle_limit()) return "No limit";
+    snprintf(t, sizeof t, "%d", ctl_battle_limit());
+    return t;
+}
 static int graphics(void) {
     static const char *const aa[3] = {"Off", "FXAA", "MSAA 4x"};
     static const char *const onoff[2] = {"Off", "On"};
-    const int nrows = 4 + q_count();     /* anti-aliasing, texture smoothing, HD textures, the game's options, language */
+    const int nrows = 6 + q_count();     /* anti-aliasing, texture smoothing, HD textures, FPS counter, battle size limit, the game's options, language */
     lang_load();
     int sel = 0;
-    const int x0 = 64, y0 = 132, w = 760, rh = 46;
+    const int x0 = 64, y0 = 132, w = 760, rh = 42;
     for (;;) {
         background();
         header("Graphics", NULL);
@@ -647,23 +655,25 @@ static int graphics(void) {
             int y = y0 + i * rh;
             if (i == sel) { rrect(x0, y, w, rh - 4, 10, C_TILE_SEL, 0); rrect(x0, y, w, rh - 4, 10, C_ACCENT, 3); }
             int lang_row = i == nrows - 1;
-            text(x0 + 20, y + 29, i == 0 ? "Anti-aliasing" : i == 1 ? "Texture smoothing" : i == 2 ? "HD textures" : lang_row ? "Language" : q_label(i - 3), 24, C_TEXT);
+            text(x0 + 20, y + 27, i == 0 ? "Anti-aliasing" : i == 1 ? "Texture smoothing" : i == 2 ? "HD textures" : i == 3 ? "FPS counter" : i == 4 ? "Battle size limit" : lang_row ? "Language" : q_label(i - 5), 24, C_TEXT);
             const char *val = i == 0 ? aa[ctl_aa()] : i == 1 ? onoff[ctl_tex_smooth()] : i == 2 ? (ctl_hd_available() ? onoff[ctl_hd()] : "Not on the card") :
-                              lang_row ? lang_name(lang_cur) : q_value(i - 3);
+                              i == 3 ? onoff[ctl_show_fps()] : i == 4 ? lim_name() : lang_row ? lang_name(lang_cur) : q_value(i - 5);
             uint32_t vc = i == sel ? C_ACCENT : C_DIM;
             int vw = text_w(val, 22);
-            text_r(x0 + w - 44, y + 29, val, 22, vc);
-            tri(x0 + w - 64 - vw, y + 21, 3, 7, vc);
-            tri(x0 + w - 26, y + 21, 1, 7, vc);
+            text_r(x0 + w - 44, y + 27, val, 22, vc);
+            tri(x0 + w - 64 - vw, y + 19, 3, 7, vc);
+            tri(x0 + w - 26, y + 19, 1, 7, vc);
         }
         int px = 872, pw = W - 64 - px;
-        rrect(px, y0, pw, 11 * rh - 4, 18, C_TILE, 0);
+        rrect(px, y0, pw, nrows * rh - 4, 18, C_TILE, 0);
         static const char *const help0[] = {"Smooths the stair-steps on", "edges (roofs, walls, poles).", "", "FXAA: cheap, a little softer.",
                                             "MSAA 4x: sharper, costs more", "of the GPU.", NULL};
         static const char *const help1[] = {"Distant fine textures (stone,", "roof tiles) shimmer less when", "you move; they get a little", "softer.", NULL};
         static const char *const help_lang[] = {"The language of the game's texts: the languages in the game's", "languages folder.", "", "Takes effect when the game starts.", NULL};
         static const char *const help_hd[] = {"The game's TexturesHD: sharper", "armour, horses, faces (up to", "2048 px), as on the PC. Uses", "more memory; loads a little", "longer. Needs the TexturesHD", "folder on the card.", NULL};
-        const char *const *help = sel == 0 ? help0 : sel == 1 ? help1 : sel == 2 ? help_hd : sel == nrows - 1 ? help_lang : q_help(sel - 3);
+        static const char *const help_lim[] = {"Soldiers on the field at most.", "The rest of the armies come as", "reinforcements. Counts for mods", "whose battles are larger", "(Prophesy of Pendor: 530).", "Fewer: faster.", NULL};
+        static const char *const help_fps[] = {"The number of frames per", "second in the corner of the", "screen while you play.", NULL};
+        const char *const *help = sel == 3 ? help_fps : sel == 4 ? help_lim : sel == 0 ? help0 : sel == 1 ? help1 : sel == 2 ? help_hd : sel == nrows - 1 ? help_lang : q_help(sel - 5);
         text_wrap(px + 24, y0 + 50, pw - 48, help, 22, 34, C_DIM);
         static const char *const hp[] = {"B", "Back", "+", "Play"};
         hints(hp, 2);
@@ -682,8 +692,10 @@ static int graphics(void) {
             if (sel == 0) ctl_set_aa(ctl_aa() + d);
             else if (sel == 1) ctl_set_tex_smooth(!ctl_tex_smooth());
             else if (sel == 2) { if (ctl_hd_available()) ctl_set_hd(!ctl_hd()); }
+            else if (sel == 3) ctl_set_fps(!ctl_show_fps());
+            else if (sel == 4) ctl_step_battle_limit(d);
             else if (sel == nrows - 1) { if (nlangs) lang_cur = (lang_cur + d + nlangs) % nlangs; }
-            else q_step(sel - 3, d);
+            else q_step(sel - 5, d);
         } else if (k == K_B || k == K_QUIT) { ctl_save(); q_save(); lang_save(); return 0; }
         else if (k == K_PLUS) { ctl_save(); q_save(); lang_save(); return 1; }
     }
@@ -742,6 +754,12 @@ static void home(void) {
         static const char *const aa[3] = {"no anti-aliasing", "FXAA", "MSAA 4x"};
         snprintf(line, sizeof line, "%s   \xc2\xb7   %s%s", ctl_layout_name(ctl_layout()), aa[ctl_aa()], ctl_tex_smooth() ? ", texture smoothing" : "");
         text(64, ty + th + 60, line, 22, C_DIM);
+        int nm = ctl_modules();
+        if (nm > 1) {      /* the mod: up / down, or a touch on the line */
+            snprintf(line, sizeof line, "Module: %s", ctl_module_name(ctl_module()));
+            tri(76, ty + th + 88, 0, 7, C_ACCENT); tri(76, ty + th + 104, 2, 7, C_ACCENT);
+            text(98, ty + th + 104, line, 26, C_TEXT);
+        }
         static const char *const hp[] = {"B", "Exit", "A", "Select", "+", "Play"};
         hints(hp, 3);
         present();
@@ -751,6 +769,11 @@ static void home(void) {
                 int tx = 64 + i * (tw + gap);
                 if (touch_x >= tx && touch_x < tx + tw && touch_y >= ty && touch_y < ty + th) { sel = i; k = K_A; }
             }
+        }
+        if (nm > 1 && (k == K_UP || k == K_DOWN || (k == K_TOUCH && touch_y > ty + th + 70 && touch_y <= H - 72))) {
+            ctl_set_module((ctl_module() + (k == K_UP ? nm - 1 : 1)) % nm);
+            ctl_save();
+            continue;
         }
         if (k == K_B) { launcher_exit(); return; }      /* B on the first screen: back to the homebrew menu */
         if (k == K_LEFT || k == K_UP) sel = sel > 0 ? sel - 1 : 0;
