@@ -33,9 +33,13 @@ void wnx_log_open(void) {
      * line was a card write inside a frame (the [wn] statistics every few seconds on the logic thread). The exit,
      * the watchdog and the crash handler flush it (wnx_exit_process, __libnx_exception_handler). */
     static char logbuf[64 << 10];
-    setvbuf(stderr, logbuf, _IOFBF, sizeof logbuf);
     static Thread flusher;
-    if (R_SUCCEEDED(threadCreate(&flusher, log_flusher, NULL, NULL, 0x4000, 0x3f, -2))) threadStart(&flusher);
+    /* 0x3f was outside what the homebrew loader allows its programs (28..59, nx-hbloader's hbl.json): that thread was
+     * never made, and a run that ended without the exit or the crash handler lost up to 64 KB of its log */
+    Result frc = threadCreate(&flusher, log_flusher, NULL, NULL, 0x8000, 0x3b, 2);
+    if (R_SUCCEEDED(frc)) frc = threadStart(&flusher);
+    setvbuf(stderr, logbuf, R_SUCCEEDED(frc) ? _IOFBF : _IOLBF, sizeof logbuf);
+    if (R_FAILED(frc)) fprintf(stderr, "[wn] log thread: %#x, the log is written line by line\n", (unsigned)frc);
 }
 
 /* quit with other threads still running: logs to the card, then the kernel ends every thread at once */

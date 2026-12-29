@@ -163,7 +163,7 @@ static void dc_forget(const char *p0) {
     }
     /* open addressing: a freed slot would hide the ones after it; rebuild the table */
     if (dropped) {
-        dlist old[DC_N];
+        static dlist old[DC_N];     /* 32 KB: not on the stack (threads with small stacks open files too); dc_mu is held */
         memcpy(old, dcache, sizeof dcache);
         memset(dcache, 0, sizeof dcache);
         for (int i = 0; i < DC_N; i++) {
