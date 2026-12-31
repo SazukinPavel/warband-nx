@@ -9,7 +9,7 @@ Not an emulator, not Wine, not a translator running at runtime: the game's own L
 
 **60 FPS in towns and in typical battles · Workshop mods · battles of up to 300 · menus with the d-pad · MSAA 4x · HD textures**
 
-[Mods](#mods) · [Controls](#controls) · [Performance](#performance) · [Quick start](#quick-start) · **[Playing mods](docs/MODS.md)** · [Build guide](docs/BUILDING.md) · [How it was made](#how-we-did-it) · [Technical deep dive](docs/TECHNICAL.md)
+[Mods](#mods) · [Controls](#controls) · [Performance](#performance) · [Quick start](#quick-start) · **[Web installer (Beta)](docs/WEB_INSTALLER.md)** · **[Playing mods](docs/MODS.md)** · [Build guide](docs/BUILDING.md) · [How it was made](#how-we-did-it) · [Technical deep dive](docs/TECHNICAL.md)
 
 </div>
 
@@ -211,7 +211,9 @@ Taken by hand on the console, in handheld mode (1280×720, MSAA 4x, HD textures)
 
 ## Quick start
 
-> 📖 **Full build guide: [docs/BUILDING.md](docs/BUILDING.md)**
+> 🌐 **Web Installer (Beta):** want to build without Docker or a command line? Try **[sazukinpavel.github.io/warband-nx](https://sazukinpavel.github.io/warband-nx/)** ([guide & how it works](docs/WEB_INSTALLER.md)). It compiles your own Steam Linux 1.174 copy locally in the browser using devkitA64 GCC 15.2.0 in WebAssembly (~20–35 min, no uploads, no prebuilt binaries). It is still in **Beta** — if anything goes wrong, use the Docker build below.
+
+> 📖 **Full Docker build guide: [docs/BUILDING.md](docs/BUILDING.md)**
 
 You need:
 

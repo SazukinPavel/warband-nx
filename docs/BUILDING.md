@@ -1,5 +1,7 @@
 # Building Warband NX
 
+> 🌐 **Prefer not to install Docker?** Try the **[Web Installer (Beta)](https://sazukinpavel.github.io/warband-nx/)** — it runs the same devkitA64 GCC 15.2.0 build locally in your browser ([guide & how it works](WEB_INSTALLER.md)). Docker `./build.sh` below remains the reference build (faster and includes `LTO=1`).
+
 **You want to play a mod?** Do sections 1 to 4 here, then go on with **[MODS.md](MODS.md)**.
 
 This guide turns your own copy of Mount & Blade: Warband into a Switch homebrew app. Nothing from the game is downloaded from this repository: the recompiled code, shaders and data packs are all generated on your computer from your files.
