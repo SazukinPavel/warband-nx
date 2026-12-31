@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>WarbandNX — Web Installer (Beta)</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div>
+        <h1>WarbandNX Web Installer <span class="beta-badge" title="Beta browser builder — Docker build.sh remains the reference build">BETA</span></h1>
+        <p class="subtitle">
+          Build <strong>Mount &amp; Blade: Warband</strong> for Nintendo Switch right in your browser from your own Steam Linux 1.174 copy (GCC 15.2.0 + GNU Binutils 2.45.1 in WebAssembly, <code>PGO=use</code>). Nothing is uploaded; no game code is shipped.
+        </p>
+      </div>
+      <div id="global-badge" class="badge">Waiting for game folder</div>
+    </header>
+
+    <!-- Step 1: Select game folder -->
+    <section class="card" id="step-1">
+      <h2><span class="step-num">1</span> Select your game folder</h2>
+      <p class="muted">
+        Pick your Steam Linux 1.174 <code>MountBlade Warband</code> folder. Everything runs locally in your browser.
+      </p>
+
+      <div class="dropzone" id="game-dropzone">
+        <div>Drop your <code>MountBlade Warband</code> folder here</div>
+        <div class="btn-row">
+          <label class="btn-label primary btn-big" for="game-dir-input">Select Game Folder</label>
+          <input id="game-dir-input" type="file" webkitdirectory multiple />
+          <button id="cancel-verify-btn" type="button" disabled>Cancel</button>
+          <button id="clear-game-btn" type="button" disabled>Clear</button>
+        </div>
+        <div class="muted" style="margin-top:10px;font-size:0.82rem;">
+          <label style="cursor:pointer;text-decoration:underline;" for="bin-only-input">Or verify <code>mb_warband_linux</code> only</label>
+          <input id="bin-only-input" type="file" />
+        </div>
+      </div>
+
+      <details class="hint-strip" style="margin-top:12px;">
+        <summary style="cursor:pointer;font-weight:600;color:var(--text);">Where to find your game folder (Linux / Windows)</summary>
+        <div class="muted" style="margin-top:8px;font-size:0.84rem;line-height:1.55;overflow-wrap:anywhere;">
+          <div><strong>Fastest way (any OS):</strong> in Steam, right-click <em>Mount &amp; Blade: Warband</em> &rarr; <strong>Manage</strong> &rarr; <strong>Browse local files</strong>.</div>
+          <div style="margin-top:6px;"><strong>Linux (Steam, required version — <code>mb_warband_linux</code>):</strong><br/>
+            <code>~/.local/share/Steam/steamapps/common/MountBlade Warband/</code><br/>
+            Flatpak Steam: <code>~/.var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps/common/MountBlade Warband/</code>
+          </div>
+          <div style="margin-top:6px;"><strong>Windows (Steam):</strong> <code>C:\Program Files (x86)\Steam\steamapps\common\MountBlade Warband\</code> — note that the Windows binary (<code>mb_warband.exe</code>) is <strong>not supported</strong>; you need the Steam Linux 1.174 build (<code>mb_warband_linux</code>).</div>
+        </div>
+      </details>
+
+      <div class="progress-wrap" id="verify-progress-wrap">
+        <div class="muted" id="verify-progress-label">Checking files...</div>
+        <div class="progress-bar"><div id="verify-progress-fill"></div></div>
+      </div>
+
+      <div id="game-status"></div>
+      <ul class="checklist" id="req-checklist" hidden></ul>
+      <div class="stat-row" id="game-stats" hidden></div>
+      <div id="detected-mods-panel" class="subblock" style="margin-top:14px;" hidden></div>
+    </section>
+
+    <!-- Step 2: One-click build & download -->
+    <section class="card" id="step-3-wasm">
+      <h2><span class="step-num">2</span> Build &amp; download for Switch</h2>
+      <p class="muted">
+        Recommended defaults are already set (<code>deko3d</code>, <code>-O3</code>, <code>PGO=use</code>, HD textures if present, icon &amp; title included).
+        This compiles shaders, packs assets, and builds <code>warband_dk.nro</code> locally.
+      </p>
+
+      <div class="btn-row left">
+        <button id="build-all-btn" type="button" class="primary btn-big" disabled>Build for Switch</button>
+        <button id="save-sd-btn" type="button" class="btn-big" disabled hidden>Save Everything to SD Card</button>
+        <button id="download-all-btn" type="button" class="btn-big" disabled>Download Build Pack (ZIP)</button>
+        <button id="cancel-wasm-btn" type="button" disabled>Cancel</button>
+      </div>
+
+      <div class="progress-wrap" id="wasm-progress-wrap">
+        <div class="muted" id="wasm-progress-label">Ready</div>
+        <div class="progress-bar"><div id="wasm-progress-fill"></div></div>
+      </div>
+      <div id="wasm-status"></div>
+      <div id="build-outputs-panel" class="subblock" style="margin-top:12px;" hidden></div>
+
+      <div class="hint-strip" id="sd-hint-strip">
+        <strong>After download:</strong> extract the ZIP to the root of your SD card and copy your game folders (<code>Data</code>, <code>Modules</code>, <code>languages</code>, etc.) into <code>sdmc:/switch/warband/</code>.
+        On Chrome/Edge (HTTPS or <code>localhost</code>), <strong>Save Everything to SD Card</strong> writes all files directly.
+        <div class="muted" style="margin-top:6px;font-size:0.8rem;">
+          Recommended: Chrome or Edge on desktop, 8+ GB free RAM. First full build (shaders + <code>dataz.pack</code> with HD + <code>warband_dk.nro</code>) takes roughly 20–35 minutes depending on CPU cores.
+        </div>
+      </div>
+    </section>
+
+    <!-- Advanced drawer: hidden by default so normal users aren't overwhelmed -->
+    <details class="card details-card" id="advanced-drawer">
+      <summary class="details-summary">Advanced options, individual steps, mods &amp; native Docker build</summary>
+
+      <div class="details-body">
+        <div class="subblock">
+          <h3>Individual browser build steps</h3>
+          <div class="btn-row left">
+            <button id="build-shaders-btn" type="button" disabled>Compile Shaders (<code>dksh.pack</code>)</button>
+            <button id="download-shaders-btn" type="button" disabled>Download Shaders ZIP</button>
+            <button id="build-dataz-btn" type="button" disabled>Build <code>dataz.pack</code></button>
+            <button id="download-dataz-btn" type="button" disabled>Download <code>dataz.pack</code></button>
+            <button id="build-nro-btn" type="button" disabled>Build <code>warband_dk.nro</code></button>
+            <button id="download-nro-btn" type="button" disabled>Download <code>warband_dk.nro</code></button>
+          </div>
+        </div>
+
+        <section id="step-2" class="subblock">
+          <h3>Optional Mods &amp; Build Settings</h3>
+          <div class="grid-2">
+            <label class="opt">
+              <input type="checkbox" id="opt-mesa" />
+              <div>
+                <strong>Include Mesa fallback (<code>warband.nro</code>)</strong>
+                <div class="muted">Off = <code>--no-mesa</code> (recommended: deko3d only).</div>
+              </div>
+            </label>
+
+            <label class="opt">
+              <input type="checkbox" id="opt-hd" checked />
+              <div>
+                <strong>Include HD textures (<code>TexturesHD/</code>)</strong>
+                <div class="muted">Off = <code>--no-hd</code> (saves ~370–590 MB on SD).</div>
+              </div>
+            </label>
+          </div>
+
+          <div class="grid-2">
+            <div class="field">
+              <label for="opt-pgo">Native PGO profile mode (Docker <code>build.sh</code> only)</label>
+              <select id="opt-pgo">
+                <option value="use" selected>Use release PGO profile (default, +7–9% FPS)</option>
+                <option value="none">No PGO (--no-pgo)</option>
+                <option value="gen">Record own PGO profile (--pgo-gen)</option>
+              </select>
+            </div>
+
+            <div class="field">
+              <label for="opt-jobs">Parallel compile jobs (<code>--jobs</code>)</label>
+              <input id="opt-jobs" type="number" min="1" max="128" placeholder="Auto (all cores)" />
+            </div>
+
+            <div class="field">
+              <label for="opt-warband-dir">Local WARBAND_DIR path (for script)</label>
+              <input id="opt-warband-dir" type="text" placeholder="/path/to/MountBlade Warband" />
+            </div>
+
+            <div class="field">
+              <label for="opt-out-dir">Output directory (<code>--out</code>)</label>
+              <input id="opt-out-dir" type="text" value="./out" />
+            </div>
+          </div>
+
+          <div style="margin-top:16px;">
+            <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;">
+              <div>
+                <strong>Optional Mods</strong>
+                <span class="muted"> (matches <code>mod.sh</code> / <code>docs/MODS.md</code>)</span>
+              </div>
+              <label class="btn-label" for="mod-dir-input">+ Add Mod Folder</label>
+              <input id="mod-dir-input" type="file" webkitdirectory multiple />
+            </div>
+            <div id="mod-status"></div>
+            <div id="mods-list"></div>
+          </div>
+
+          <div class="stat-row" id="estimate-stats">
+            <div class="stat">
+              <div class="k">Estimated SD space</div>
+              <div class="v" id="est-sd-value">—</div>
+            </div>
+            <div class="stat">
+              <div class="k">Configured mods</div>
+              <div class="v" id="est-mods-count">0</div>
+            </div>
+          </div>
+        </section>
+
+        <section id="step-3" class="subblock">
+          <h3>Native Docker build (<code>build.sh</code>, optional +7–9% FPS via GCC PGO)</h3>
+          <p class="muted">
+            The browser build already produces a Switch-verified <code>warband_dk.nro</code>. Use this only if you want GCC 15.2.0 PGO + LTO.
+          </p>
+          <pre class="cmd" id="cli-preview"></pre>
+          <details style="margin-top:10px;">
+            <summary style="cursor:pointer;color:var(--muted);font-size:0.9rem;">Preview Switch SD card layout</summary>
+            <pre class="cmd" id="sd-tree-preview"></pre>
+          </details>
+          <div class="btn-row left">
+            <button id="copy-cmd-btn" type="button">Copy Command</button>
+            <button id="download-script-btn" type="button">Download <code>warband-nx-build.sh</code></button>
+            <button id="download-kit-btn" type="button">Download Companion Kit ZIP</button>
+            <button id="download-mods-zip-btn" type="button" disabled>Export Mods SD ZIP (browser)</button>
+          </div>
+          <div id="export-status"></div>
+          <div id="secure-ctx-note"></div>
+        </section>
+
+        <section id="step-4" class="subblock">
+          <h3>Verification &amp; Native Parity Diagnostics</h3>
+          <p class="muted">
+            Single-source spec (<code>lib/build_spec.js</code>) checked against <code>build.sh</code> &amp; <code>Makefile.nx</code> by <code>test/parity_test.py</code>. Zero game code shipped.
+          </p>
+          <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Pipeline Step</th>
+                <th>Status</th>
+                <th>Measured Parity vs Native <code>build.sh</code></th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Verify files &amp; SHA-256</td>
+                <td><span class="badge ok">Works in browser</span></td>
+                <td>Web Crypto API (+ pure-JS fallback on plain HTTP LAN). Verifies 27,986,216 B <code>mb_warband_linux</code>.</td>
+              </tr>
+              <tr>
+                <td>Shaders (<code>dksh.pack</code>, <code>programs.bin</code>, <code>glsl.pack</code>)</td>
+                <td><span class="badge ok">Works in browser</span></td>
+                <td>Patched Mesa 20.1 <code>uam.wasm</code> (1.6 MB): <strong>394/394</strong> (392 game + 2 cursor), 0 errors, 7.6 s. <code>programs.bin</code>, <code>glsl.pack</code>, <code>cursor.fsh.dksh</code> exact; 4×1 B Maxwell scheduler diffs on game shaders + 1 B on <code>cursor.vsh.dksh</code>.</td>
+              </tr>
+              <tr>
+                <td>Asset pack (<code>dataz.pack</code>, WNPZ zstd lvl 19)</td>
+                <td><span class="badge ok">Works in browser</span></td>
+                <td>Pyodide <code>zstandard</code> WASM (128 KiB independent frames, <code>packorder.txt</code>): <strong>2,391/2,391</strong> real files (incl. <code>TexturesHD/</code>), <code>885.4 → 479.9 MB</code> (<code>2,253</code> compressed) in <code>369.7 s</code>; <strong>2,391/2,391</strong> verified by native <code>libzstd.so.1</code>.</td>
+              </tr>
+              <tr>
+                <td>Lift (<code>lift.py</code> + 4 <code>tools/par/</code> passes)</td>
+                <td><span class="badge ok">Works in browser</span></td>
+                <td>Pyodide + <code>capstone_x86.wasm</code> (5.0.7 + GNU <code>cplus_demangle</code>) + <code>pyelftools</code>: 15,281 functions, <strong>108/108 files 0 bytes diff</strong> vs native Docker.</td>
+              </tr>
+              <tr>
+                <td>Compile <code>warband_dk.nro</code> + <code>ASET</code></td>
+                <td><span class="badge ok">Verified on Switch</span></td>
+                <td>GCC 15.2.0 (<code>cc1.wasm</code> / <code>cc1plus.wasm</code>, <code>-O3</code>, <code>PGO=use</code>) + GNU Binutils 2.45.1 (<code>as.wasm</code> / <code>ld.wasm</code> + devkitPro <code>switch.ld</code>, 59/59 wraps, 48/48 rt, 153/153 objects) + <code>nacptool.wasm</code> + <code>icon.js</code> + <code>elf2nro.wasm</code>. Verified on real Switch (<code>DeusVult</code> 132-troop &amp; <code>Native</code> 158-troop battles, <code>exit 0</code>).</td>
+              </tr>
+              <tr>
+                <td>GCC LTO (<code>LTO=1</code>)</td>
+                <td><span class="badge warn">Native only</span></td>
+                <td><code>PGO=use</code> runs in the browser; cross-file <code>LTO=1</code> requires native Docker <code>build.sh</code>.</td>
+              </tr>
+            </tbody>
+          </table>
+          </div>
+        </section>
+      </div>
+    </details>
+
+    <footer>
+      WarbandNX Web Installer (<strong>Beta</strong>) &mdash; runs 100% locally in your browser.
+      Contains zero game assets, zero prebuilt NROs, and sends zero game data over the network.
+    </footer>
+  </div>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>
