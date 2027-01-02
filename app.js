@@ -13,7 +13,7 @@ import {
   computeSha256Hex,
   formatBytes,
 } from "./lib/core.js";
-import { buildZipBlob } from "./lib/zip.js";
+import { buildZipBlob, buildLargeZipBlob } from "./lib/zip.js";
 import {
   compileShadersInBrowser,
   buildDatazInBrowser,
@@ -622,7 +622,7 @@ function downloadBlob(filename, blob) {
   document.body.appendChild(a);
   a.click();
   a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 5000);
+  setTimeout(() => URL.revokeObjectURL(url), blob.size > 1e9 ? 3600000 : 5000); // gigabytes take a while to save
 }
 
 // Event bindings
@@ -878,64 +878,51 @@ $("save-sd-btn")?.addEventListener("click", async () => {
   }
 });
 
+// The whole game in one ZIP: the same files that "Save Everything to SD Card" writes.
 $("download-all-btn")?.addEventListener("click", async () => {
-  if (!state.shaderOut || !state.datazOut || !state.nroOut) return;
+  if (!state.shaderOut || !state.datazOut || !state.nroOut || !state.game?.files?.length) return;
+  const ctrl = new AbortController();
+  state.wasmAbortCtrl = ctrl;
+  refreshAll();
+  $("download-all-btn").disabled = true;
+  const opts = getOptions();
+  const plan = collectSdOutputPlan({
+    gameFiles: state.game.files,
+    shaderOut: state.shaderOut,
+    datazOut: state.datazOut,
+    nroOut: state.nroOut,
+    includeHd: opts.includeHd && Boolean(state.game.hasTexturesHd),
+    excludedMods: getUncheckedInFolderModNames(),
+    modOutputs: state.modOutputs,
+  });
+  setWasmProgress(true, "Packing the full game...", 0);
   try {
-    const entries = [
-      { name: "switch/warband_dk.nro", data: state.nroOut.nroBytes },
-      { name: "switch/warband/dksh.pack", data: state.shaderOut.dkshPack },
-      { name: "switch/warband/dkshaders/programs.bin", data: state.shaderOut.programsBin },
-      { name: "switch/warband/dataz.pack", data: state.datazOut.datazPack },
-    ];
-    if (state.shaderOut.glslPack) {
-      entries.push({ name: "switch/warband/glsl.pack", data: state.shaderOut.glslPack });
-    }
-    const skippedExtRaw = [];
-    for (const mo of state.modOutputs || []) {
-      if (mo.modPack) {
-        entries.push({ name: `switch/warband/Modules/${mo.name}/mod.pack`, data: mo.modPack });
+    const zipBlob = await buildLargeZipBlob(
+      plan.map(({ dest, payload }) => ({ name: dest, data: payload })),
+      {
+        signal: ctrl.signal,
+        onProgress: ({ done, total }) =>
+          setWasmProgress(true, `Packing the full game: ${formatBytes(done)} of ${formatBytes(total)}...`, Math.round((done / Math.max(1, total)) * 100)),
       }
-      if (mo.mergedShaders?.programsBin) {
-        entries.push({
-          name: `switch/warband/Modules/${mo.name}/dkshaders/programs.bin`,
-          data: mo.mergedShaders.programsBin,
-        });
-      }
-      if (Array.isArray(mo.mergedShaders?.files)) {
-        for (const mf of mo.mergedShaders.files) {
-          entries.push({ name: `switch/warband/Modules/${mo.name}/dkshaders/${mf.name}`, data: mf.data });
-        }
-      }
-      if (!mo.fromGameFolder && Array.isArray(mo.files)) {
-        const modRawBytes = mo.files.reduce((s, f) => s + (f.size || 0), 0);
-        if (modRawBytes <= 400 * 1024 * 1024) {
-          for (const f of mo.files) {
-            entries.push({
-              name: `switch/warband/Modules/${mo.name}/${f.relPath}`,
-              data: new Uint8Array(await f.file.arrayBuffer()),
-            });
-          }
-        } else {
-          skippedExtRaw.push(mo.name);
-        }
-      }
-    }
-    const zipBlob = buildZipBlob(entries);
-    downloadBlob("warband-nx-switch-build.zip", zipBlob);
+    );
+    setWasmProgress(false);
+    downloadBlob("warband-nx-switch-full.zip", zipBlob);
     setAlert(
       "wasm-status",
       "ok",
-      `Downloaded <code>warband-nx-switch-build.zip</code> (${formatBytes(zipBlob.size)}). Extract to the root of your SD card.` +
-        (skippedExtRaw.length
-          ? ` Note: copy raw files for large external mod(s) (${skippedExtRaw.map(escapeHtml).join(", ")}) manually or via <strong>Save Everything to SD Card</strong>.`
-          : "")
+      `<strong>Your browser is saving <code>warband-nx-switch-full.zip</code> (${formatBytes(zipBlob.size)}).</strong> ` +
+        `Keep this tab open until the download is finished. Then extract it to the root of your SD card: the whole game${state.modOutputs?.length ? " and your mods are" : " is"} in it.`
     );
   } catch (err) {
-    setAlert(
-      "wasm-status",
-      "err",
-      `ZIP download failed: ${escapeHtml(err.message)}. Use the individual <strong>Download</strong> buttons below instead.`
-    );
+    setWasmProgress(false);
+    if (err.name === "AbortError") {
+      setAlert("wasm-status", "warn", "ZIP download cancelled.");
+    } else {
+      setAlert("wasm-status", "err", `ZIP download failed: ${escapeHtml(err.message)}`);
+    }
+  } finally {
+    state.wasmAbortCtrl = null;
+    refreshAll();
   }
 });
 

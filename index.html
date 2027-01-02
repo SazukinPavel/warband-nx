@@ -73,7 +73,7 @@
       <div class="btn-row left">
         <button id="build-all-btn" type="button" class="primary btn-big" disabled>Build for Switch</button>
         <button id="save-sd-btn" type="button" class="btn-big" disabled hidden>Save Everything to SD Card</button>
-        <button id="download-all-btn" type="button" class="btn-big" disabled>Download Build Pack (ZIP)</button>
+        <button id="download-all-btn" type="button" class="btn-big" disabled>Download Full Game (ZIP)</button>
         <button id="cancel-wasm-btn" type="button" disabled>Cancel</button>
       </div>
 
@@ -85,7 +85,7 @@
       <div id="build-outputs-panel" class="subblock" style="margin-top:12px;" hidden></div>
 
       <div class="hint-strip" id="sd-hint-strip">
-        <strong>After download:</strong> extract the ZIP to the root of your SD card and copy your game folders (<code>Data</code>, <code>Modules</code>, <code>languages</code>, etc.) into <code>sdmc:/switch/warband/</code>.
+        <strong>After download:</strong> extract the ZIP to the root of your SD card. The whole game and your selected mods are in it, nothing else has to be copied.
         On Chrome/Edge (HTTPS or <code>localhost</code>), <strong>Save Everything to SD Card</strong> writes all files directly.
         <div class="muted" style="margin-top:6px;font-size:0.8rem;">
           Recommended: Chrome or Edge on desktop, 8+ GB free RAM. First full build (shaders + <code>dataz.pack</code> with HD + <code>warband_dk.nro</code>) takes roughly 20–35 minutes depending on CPU cores.
