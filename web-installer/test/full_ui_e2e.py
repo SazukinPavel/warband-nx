@@ -5,7 +5,7 @@
   3. Click "Build for Switch" and verify live [mm:ss] timer + "emitting X/" lift progress
   4. Verify "Ready files" panel (#build-outputs-panel) appears with all direct buttons
   5. Verify clicking "Build for Switch" again triggers confirm() and dismissing preserves build
-  6. Click real "Download Build Pack (ZIP)" and verify ZIP CRC + contents via Python zipfile
+  6. Click real "Download Full Game (ZIP)" and verify ZIP CRC + contents via Python zipfile
   7. Verify direct downloads (#out-dl-nro, #out-dl-dataz, #out-dl-shaders, #out-dl-modpack-0)
   8. Save warband_dk.nro to /tmp/full_ui_warband_dk.nro for ELF/TLS/SHA verification
 """
@@ -112,7 +112,7 @@ def main():
             assert "Done! Ready for your Switch SD card." in page.locator("#wasm-status").inner_text()
             print(f"[{time.time()-t0:.0f}s] Accidental rebuild confirm() guard OK", flush=True)
 
-            # Click REAL "Download Build Pack (ZIP)"
+            # Click REAL "Download Full Game (ZIP)"
             with page.expect_download(timeout=180000) as dl_info:
                 page.click("#download-all-btn")
             dl = dl_info.value

@@ -21,7 +21,7 @@ import {
   computeSha256Hex,
 } from "../lib/core.js";
 import { sha256HexSync, sha256HexChunked } from "../lib/sha256.js";
-import { buildZip, crc32 } from "../lib/zip.js";
+import { buildZip, buildLargeZipBlob, crc32 } from "../lib/zip.js";
 import { collectSdOutputPlan, writeBuildToSdDirectory } from "../lib/sd_writer.js";
 import { resolveToolchainBase } from "../lib/build_spec.js";
 
@@ -252,6 +252,20 @@ with zipfile.ZipFile(sys.argv[1]) as z:
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+}
+
+{
+  const blob = await buildLargeZipBlob([
+    { name: "switch/a.bin", data: new Uint8Array([1, 2, 3]) },
+    { name: "switch/warband/тест.txt", data: new Blob(["from a file"]) },
+  ]);
+  const zp = path.join(os.tmpdir(), `wb-large-zip-${process.pid}.zip`);
+  fs.writeFileSync(zp, new Uint8Array(await blob.arrayBuffer()));
+  execFileSync("python3", ["-c", `import zipfile, sys
+with zipfile.ZipFile(sys.argv[1]) as z:
+    assert z.testzip() is None and z.namelist() == ["switch/a.bin", "switch/warband/тест.txt"]
+    assert z.read("switch/warband/тест.txt") == b"from a file"`, zp]);
+  fs.rmSync(zp);
 }
 
 console.log("PASS: buildZip CRC-32 & Python zipfile roundtrip");

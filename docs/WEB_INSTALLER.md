@@ -27,7 +27,7 @@
 4. Click **Build for Switch**. Keep the tab open while the browser compiles shaders, packs `dataz.pack` (and any selected `mod.pack`s), lifts `mb_warband_linux`, and compiles `warband_dk.nro`.
 5. When finished, either:
    - Click **Save Everything to SD Card** (Chrome/Edge on HTTPS) to write the full SD layout directly, or
-   - Click **Download Build Pack (ZIP)**, extract it to the root of your SD card, and copy your game folders (`Data/`, `Modules/`, `languages/`, etc.) into `sdmc:/switch/warband/`.
+   - Click **Download Full Game (ZIP)** and extract it to the root of your SD card. The whole game and your selected mods are in it; nothing else has to be copied.
 6. Launch from the homebrew menu in **title mode** (hold **R** while starting any game), not from the album.
 
 ---
